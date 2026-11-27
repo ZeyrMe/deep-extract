@@ -20,11 +20,11 @@
     {"type": "python_package", "name": "pillow", "version_spec": ">=10,<15"}
   ],
   "capabilities": [
-    "api.get", "api.call", "config.get", "llm.generate", "render.html2png",
+    "api.get", "api.call", "config.get", "chat.open_session", "llm.generate", "render.html2png",
     "send.text", "send.image", "send.hybrid", "send.forward", "send.custom"
   ],
   "i18n": {"default_locale": "zh-CN", "supported_locales": ["zh-CN"]},
   "changelog": "CHANGELOG.md",
   "plugin_type": "tool",
-  "display": {"icon": {"type": "local", "value": "assets/icon.png", "fallback": "article", "background": "#FCF8EE"}}
+  "display": {"icon": {"type": "lucide", "value": "book-open", "background": "#FCF8EE"}}
 }

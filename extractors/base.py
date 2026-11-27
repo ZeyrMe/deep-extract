@@ -1,0 +1,125 @@
+from __future__ import annotations
+
+import re
+from urllib.parse import urljoin, urlsplit
+
+from bs4 import BeautifulSoup, Tag
+
+from ..models import ContentBlock, MediaItem, NormalizedDoc
+from ..network import SourceError, public_url
+
+
+def document(target, **fields) -> NormalizedDoc:
+    return NormalizedDoc(
+        target.doc_id,
+        target.platform,
+        public_url(target.url),
+        public_url(target.canonical_url),
+        floor_target=target.floor_target,
+        **fields,
+    )
+
+
+def soup_for(body):
+    return BeautifulSoup(body, "html.parser")
+
+
+def plain(value) -> str:
+    return soup_for(str(value or "")).get_text(" ", strip=True)
+
+
+def blocks_for(element, base_url: str):
+    blocks = []
+    media = []
+    if not element:
+        return blocks, media
+    for unwanted in element.select("script,style,noscript,iframe,button,svg"):
+        if unwanted.parent:
+            unwanted.decompose()
+    pending = []
+
+    def flush():
+        text = re.sub(r"[^\S\n]+", " ", "".join(pending)).strip()
+        pending.clear()
+        if text:
+            blocks.append(ContentBlock("text", text))
+
+    def visit(node):
+        if not isinstance(node, Tag):
+            if type(node).__name__ == "NavigableString":
+                pending.append(str(node).replace("\n", " "))
+            return
+        if node.name == "img":
+            source = node.get("data-src") or node.get("data-original") or node.get("src")
+            url = urljoin(base_url, source) if source else ""
+            if url.startswith(("http://", "https://")) and len(media) < 40:
+                flush()
+                alt = node.get("alt", "")
+                blocks.append(ContentBlock("image", url=url, alt=alt))
+                media.append(MediaItem(url, alt=alt))
+            return
+        if node.name == "br":
+            pending.append("\n")
+        for child in node.children:
+            visit(child)
+        if node.name in {"p", "li", "div", "h1", "h2", "h3", "h4", "pre", "blockquote"}:
+            flush()
+
+    visit(element)
+    flush()
+    return blocks, media
+
+
+def article(
+    target,
+    response,
+    *,
+    selectors="article, main, [role=main]",
+    title_selectors="h1",
+    author_selectors="[rel=author], .author",
+    og=True,
+):
+    soup = soup_for(response.body)
+
+    def meta(*names):
+        for name in names:
+            tag = soup.find("meta", attrs={"property": name}) or soup.find("meta", attrs={"name": name})
+            if tag and tag.get("content"):
+                return str(tag["content"]).strip()
+        return ""
+
+    node = soup.select_one(title_selectors) or soup.title
+    title = meta("og:title") or (node.get_text(" ", strip=True) if node else "")
+    author_node = soup.select_one(author_selectors)
+    author = meta("author", "article:author") or (
+        author_node.get_text(" ", strip=True) if author_node else ""
+    )
+    time = soup.select_one("time[datetime]")
+    published = meta("article:published_time") or (str(time["datetime"]) if time else "")
+    root = soup.select_one(selectors)
+    if target.floor_target:
+        root = soup.find(id=target.floor_target)
+        if root is None:
+            raise SourceError("floor_unavailable")
+    blocks, media = blocks_for(root, response.url)
+    text = "\n\n".join(block.text for block in blocks if block.text)
+    description = meta("og:description", "description") if og and not target.floor_target else ""
+    if not text and not media and not description:
+        raise SourceError("content_unavailable")
+    if not media and not target.floor_target and meta("og:image"):
+        media = [MediaItem(urljoin(response.url, meta("og:image")))]
+    return document(
+        target,
+        title=title,
+        author=author,
+        published_at=published,
+        text=text or description,
+        blocks=blocks,
+        media=media,
+        metadata={"partial": not bool(root)},
+    )
+
+
+def same_host(url):
+    host = urlsplit(url).hostname
+    return lambda other: other == host
