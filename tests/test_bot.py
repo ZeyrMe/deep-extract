@@ -8,12 +8,14 @@ import pytest
 from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links
+from deep_extract.ecosystem import ChatIdentity, optional_api
 from deep_extract.models import NormalizedDoc
 from deep_extract.plugin import Plugin
 from deep_extract.renderer.paginator import CardBlock, paginate
 from deep_extract.renderer.render import render_cards
 from deep_extract.router import RequestRouter
 from maibot_sdk.capabilities.render import RenderCapability
+from maibot_sdk.context import PluginContext
 from PIL import Image
 
 
@@ -42,6 +44,20 @@ def configured_hook(config, *, call=None, open_session=None):
 
 def api_result(data, *, success=True):
     return {"success": True, "result": {"schema_version": 1, "success": success, "data": data}}
+
+
+@pytest.mark.asyncio
+async def test_optional_api_accepts_sdk_normalized_host_response():
+    async def rpc_call(method, plugin_id, payload):
+        assert method == "cap.call"
+        assert plugin_id == "zeyr.deep-extract"
+        if payload["capability"] == "api.get":
+            return {"success": True, "api": {"version": "1"}}
+        assert payload["capability"] == "api.call"
+        return api_result({"value": True})
+
+    ctx = PluginContext("zeyr.deep-extract", rpc_call=rpc_call)
+    assert await optional_api(ctx, "zeyr.mai-insights.is_observation_group") == {"value": True}
 
 
 @pytest.mark.asyncio
@@ -83,8 +99,6 @@ async def test_observation_group_remains_silent(insights_enabled):
     "groups,success,expected", [(["123"], True, False), (["999"], True, True), ([], False, False)]
 )
 async def test_scope_references_use_host_envelope(scope, groups, success, expected):
-    from deep_extract.ecosystem import ChatIdentity
-
     call = AsyncMock(return_value=api_result({"resolved": True, "groups": groups}, success=success))
     plugin = configured_hook(Config(scope=scope), call=call)
     assert await plugin.in_scope(ChatIdentity.from_message(inbound(""))) is expected
@@ -138,8 +152,11 @@ async def test_full_queue_and_known_duplicates_preserve_inbound_message():
         plugin.ctx.chat.open_session.assert_not_awaited()
         available.set()
         await asyncio.gather(*plugin.jobs)
+        plugin.jobs.clear()
         plugin.router.duplicate("qq-stream", detect_links(message["processed_plain_text"])[0].doc_id)
         assert await plugin.passive_extract(message) == {"action": "continue"}
+        plugin.ctx.chat.open_session.assert_awaited_once()
+        assert not plugin.router.cooling("qq-stream")
         plugin.process_share.assert_not_called()
     finally:
         await plugin.on_unload()

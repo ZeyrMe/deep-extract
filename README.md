@@ -31,7 +31,7 @@
 | 小红书、微博、抖音、知乎 | 公开接口或页面数据。微博支持 `card.weibo.com` 头条文章、移动端长文和原博。小红书支持 `xhslink.com` 与 `xhslink.cn` 短链，与抖音一样尝试结构化页面数据。知乎支持 FxZhihu。遇到登录墙或验证页时可切换到受信侧车。 |
 | NGA、贴吧、豆瓣 | NGA 公开结构化响应及网页策略，楼层通过明确锚点定位。锚点无匹配时返回不可用。 |
 
-MaiBot 1.4.8 实码确认 `chat.receive.after_process` 发生在消息注册、归档和 Maisaka 路由之前。BOT 模式用 `chat.open_session` 核对实际发送会话，出站的 `storage_message` 与 `sync_to_maisaka_history` 均关闭。观察群和其他插件的出站规则仍由宿主管理。卡片优先使用 `render.html2png`，图片以内嵌数据传给渲染器。渲染失败时降级为文本和原生图片，视频走 SnowLuma 的原生 `video` 段。
+MaiBot 1.4.8 实码确认 `chat.receive.after_process` 发生在消息注册、归档和 Maisaka 路由之前。BOT 模式用 `chat.open_session` 核对实际发送会话，出站的 `storage_message` 与 `sync_to_maisaka_history` 均关闭。观察群静音依赖见闻公开 `is_observation_group` v1。使用缺少此 API 的见闻版本时，开启 BOT 模式前请在 `scope.exclude` 配置观察群。卡片优先使用 `render.html2png`，图片以内嵌数据传给渲染器。渲染失败时降级为文本和原生图片，视频走 SnowLuma 的原生 `video` 段。
 
 ## 扩展契约
 
