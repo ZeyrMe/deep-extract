@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "id": "zeyr.deep-extract",
+  "version": "0.1.0",
+  "name": "麦麦深读（链接提取与卡片）",
+  "description": "识别深度内容链接，提取结构化正文并按需输出模型工具结果或静默分页卡片。",
+  "author": {"name": "zeyr", "url": "https://github.com/ZeyrMe"},
+  "license": "MIT",
+  "urls": {
+    "repository": "https://github.com/ZeyrMe/deep-extract",
+    "homepage": "https://github.com/ZeyrMe/deep-extract",
+    "documentation": "https://github.com/ZeyrMe/deep-extract/blob/main/README.md",
+    "issues": "https://github.com/ZeyrMe/deep-extract/issues"
+  },
+  "host_application": {"min_version": "1.4.8", "max_version": "1.4.99"},
+  "sdk": {"min_version": "2.23.0", "max_version": "2.23.99"},
+  "dependencies": [
+    {"type": "python_package", "name": "httpx", "version_spec": "<1,>=0.28"},
+    {"type": "python_package", "name": "beautifulsoup4", "version_spec": "<5,>=4.13"},
+    {"type": "python_package", "name": "pillow", "version_spec": ">=10,<15"}
+  ],
+  "capabilities": [
+    "api.get", "api.call", "config.get", "llm.generate", "render.html2png",
+    "send.text", "send.image", "send.hybrid", "send.forward", "send.custom"
+  ],
+  "i18n": {"default_locale": "zh-CN", "supported_locales": ["zh-CN"]},
+  "changelog": "CHANGELOG.md",
+  "plugin_type": "tool",
+  "display": {"icon": {"type": "local", "value": "assets/icon.png", "fallback": "article", "background": "#FCF8EE"}}
+}

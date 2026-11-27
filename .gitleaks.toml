@@ -1,0 +1,3 @@
+title = "deep-extract gitleaks configuration"
+[extend]
+useDefault = true

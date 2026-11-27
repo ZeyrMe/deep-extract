@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.py text diff=python
+*.toml text
+*.json text
+*.md text
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
