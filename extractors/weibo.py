@@ -3,13 +3,26 @@ from __future__ import annotations
 from datetime import datetime
 from urllib.parse import urlencode, urlsplit
 
-from ..detection import weibo_mid
+from ..detection import weibo_article_id, weibo_mid
 from ..models import MediaItem
 from ..network import SourceError
 from .base import article, document, plain
 
 
 async def extract(target, network):
+    if article_id := weibo_article_id(target.url):
+        page = await network.fetch(
+            "weibo",
+            "https://weibo.com/ttarticle/p/show?" + urlencode({"id": article_id}),
+            allowed=lambda host: host in {"weibo.com", "www.weibo.com"},
+        )
+        return article(
+            target,
+            page,
+            selectors=".WB_editor_iframe_new, article, .article-content",
+            title_selectors=".WB_artical .title, h1",
+            author_selectors=".WB_artical .author1, [rel=author], .author",
+        )
     identity = weibo_mid(target.url)
     if not identity:
         host = urlsplit(target.url).hostname

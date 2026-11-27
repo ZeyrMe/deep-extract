@@ -9,6 +9,11 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+API_USER_AGENT = "Mozilla/5.0 (compatible; MaiBot Deep Extract)"
+
 
 class SourceError(RuntimeError):
     pass
@@ -61,6 +66,7 @@ class Network:
         async with asyncio.timeout(self.timeout), self.client() as client:
             current = httpx.URL(url)
             original = current.netloc
+            user_agent = API_USER_AGENT if platform in {"github", "x_twitter"} else BROWSER_USER_AGENT
             for hop in range(5):
                 port = current.port or (443 if current.scheme == "https" else 80)
                 if (
@@ -79,7 +85,7 @@ class Network:
                 address = current.host if private else await public_address(current.host, port)
                 request_url = current.copy_with(host=address)
                 request_headers = {
-                    "User-Agent": "Mozilla/5.0 (compatible; MaiBot Deep Extract)",
+                    "User-Agent": user_agent,
                     "Host": current.netloc.decode(),
                 }
                 if current.netloc == original and current.scheme == httpx.URL(url).scheme:

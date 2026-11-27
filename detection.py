@@ -3,12 +3,23 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
 URL_RE = re.compile(r"https?://[^\s<>\[\]）)】。，！？；、]+", re.I)
 ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:(?i:BV)[0-9A-Za-z]{10}|(?i:av|cv)[0-9]{2,19})(?![A-Za-z0-9_])")
 BV_ALPHABET = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
 WEIBO_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def weibo_article_id(url):
+    parts = urlsplit(url)
+    if parts.hostname == "card.weibo.com":
+        match = re.fullmatch(r"/article/m/show/id/(?:1022:)?([0-9]{1,24})", parts.path)
+        return match[1] if match else ""
+    if parts.path == "/ttarticle/p/show":
+        identity = parse_qs(parts.query).get("id", [""])[0]
+        return identity if re.fullmatch(r"[0-9]{1,24}", identity) else ""
+    return ""
 
 
 def weibo_mid(url):
@@ -84,7 +95,14 @@ def video_aid(token: str) -> int | None:
 
 def identify_platform(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
-    if host in {"bilibili.com", "m.bilibili.com", "t.bilibili.com", "b23.tv", "vxbilibili.com"}:
+    if host in {
+        "bilibili.com",
+        "m.bilibili.com",
+        "t.bilibili.com",
+        "b23.tv",
+        "bili2233.cn",
+        "vxbilibili.com",
+    }:
         return "bilibili"
     if host == "github.com":
         return "github"
@@ -92,9 +110,9 @@ def identify_platform(url: str) -> str:
         return "coolapk"
     if domain(host, "xiaoheihe.cn") or domain(host, "heybox.com"):
         return "xiaoheihe"
-    if domain(host, "xiaohongshu.com") or domain(host, "xhslink.com"):
+    if domain(host, "xiaohongshu.com") or domain(host, "xhslink.com") or host == "xhslink.cn":
         return "xiaohongshu"
-    if host in {"weibo.com", "m.weibo.cn", "weibo.cn", "t.cn"}:
+    if host in {"weibo.com", "m.weibo.cn", "weibo.cn", "card.weibo.com", "t.cn"}:
         return "weibo"
     if domain(host, "douyin.com") or domain(host, "iesdouyin.com"):
         return "douyin"
@@ -148,6 +166,8 @@ def detect_links(text: str, *, allow_cv: bool = True) -> list[LinkTarget]:
                 identity = f"video:{aid}"
         elif platform == "github":
             identity = parts.path.lower() + (f"#{floor}" if floor else "")
+        elif platform == "weibo" and (article_id := weibo_article_id(canonical)):
+            identity = f"article:{article_id}" + (f"#{floor}" if floor else "")
         elif platform == "weibo" and (mid := weibo_mid(canonical)):
             identity = f"status:{mid}"
         elif platform == "x_twitter" and (status := re.search(r"/status/([0-9]+)(?:/|$)", parts.path)):

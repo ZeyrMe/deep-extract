@@ -6,12 +6,21 @@ import re
 from functools import partial
 from urllib.parse import urlsplit
 
-from .detection import detect_links, identify_platform
+from .detection import detect_links, identify_platform, weibo_article_id
 from .extractors import bilibili, coolapk, external, github, web_platforms, wechat, weibo, x_twitter
 from .extractors.generic import xiaoheihe
 from .network import SourceError, public_url
 
-SHORT_HOSTS = {"b23.tv", "xhslink.com", "t.cn", "v.douyin.com", "xiaoheihe.cn", "www.xiaoheihe.cn"}
+SHORT_HOSTS = {
+    "b23.tv",
+    "bili2233.cn",
+    "xhslink.com",
+    "xhslink.cn",
+    "t.cn",
+    "v.douyin.com",
+    "xiaoheihe.cn",
+    "www.xiaoheihe.cn",
+}
 PATHS = {
     "bilibili": r"/(?:video/[^/]+|read/(?:cv[0-9]+|mobile)|opus/[0-9]+|bangumi/play/(?:ep|ss)[0-9]+|[0-9]+)(?:/|$)",
     "github": r"/[^/]+/[^/]+(?:/(?:issues|pulls?|releases)(?:/.*)?|/(?:blob|tree)/.+/README[^/]*|)$",
@@ -29,6 +38,8 @@ PATHS = {
 
 def supported(target):
     parts = urlsplit(target.url)
+    if parts.hostname == "card.weibo.com":
+        return bool(weibo_article_id(target.url))
     if parts.path != "/" and parts.hostname in SHORT_HOSTS and target.platform != "xiaoheihe":
         return True
     pattern = PATHS.get(target.platform)
