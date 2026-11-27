@@ -7,7 +7,7 @@ from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links, weibo_mid
 from deep_extract.ecosystem import ChatIdentity
-from deep_extract.extractors import external, web_platforms, weibo
+from deep_extract.extractors import bilibili, external, github, web_platforms, weibo, x_twitter
 from deep_extract.network import Payload, SourceError, public_url
 from deep_extract.plugin import Plugin
 from deep_extract.processors.language import language
@@ -113,3 +113,258 @@ async def test_blacklist_and_user_scope_follow_ecosystem():
     plugin._plugin_config_instance = Config(scope={"mode": "blacklist", "users": ["456"]})
     assert not await plugin.in_scope(ChatIdentity("qq", "123", "456"))
     assert await plugin.in_scope(ChatIdentity("qq", "123", "789"))
+
+
+def test_legacy_forum_platform_expands_into_separate_platforms():
+    cfg = Config(sources={"enabled_platforms": ["bilibili", "forum"]}, bot={"enabled_platforms": ["forum"]})
+    assert cfg.sources.enabled_platforms == ["bilibili", "nga", "tieba", "douban"]
+    assert cfg.bot.enabled_platforms == ["nga", "tieba", "douban"]
+
+
+def test_content_kind_toggles_filter_links_and_operations():
+    cfg = Config(
+        sources={
+            "kinds": {
+                "bilibili_cv": False,
+                "bilibili_bare_bv": False,
+                "github_list": False,
+                "github_floor": False,
+                "comments": False,
+                "quote_repost": False,
+            }
+        }
+    )
+    service = ExtractionService(cfg.sources, cfg.limits, None, SimpleNamespace(), None)
+    assert not service.matches("BV1xx411c7mD")
+    assert not service.matches("https://www.bilibili.com/read/cv12")
+    assert len(service.matches("av12")) == 1
+    assert not service.matches("https://github.com/a/b/issues")
+    assert not service.matches("https://github.com/a/b/issues/1#issuecomment-2")
+    assert len(service.matches("https://github.com/a/b/issues/1")) == 1
+
+    nga_target = service.matches("https://bbs.nga.cn/read.php?tid=1")[0]
+    ops = dict(service.operations(nga_target))
+    assert ops["official"].func is web_platforms.nga
+
+    x_target = service.matches("https://x.com/user/status/42")[0]
+    x_ops = dict(service.operations(x_target))
+    assert x_ops["fxtwitter"].keywords["include_quote"] is False
+
+
+def test_wbi_signed_query_strips_special_chars():
+    keys = {
+        "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+        "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+    }
+    params = bilibili.signed_query(keys, q="a!b'c(d)e*")
+    assert params["q"] == "abcde"
+    assert len(params["w_rid"]) == 32
+
+
+@pytest.mark.asyncio
+async def test_bilibili_tier1_ai_summary_and_part_cid():
+    target = detect_links("https://www.bilibili.com/video/BV1xx411c7mD?p=2")[0]
+    calls = []
+
+    async def fake_fetch(platform, url, **kwargs):
+        calls.append((url, kwargs.get("headers") or {}))
+        if "/x/web-interface/view?" in url:
+            body = {
+                "code": 0,
+                "data": {
+                    "bvid": "BV1xx411c7mD",
+                    "title": "分P测试视频",
+                    "desc": "原始视频简介",
+                    "tname": "科技",
+                    "pubdate": 1700000000,
+                    "pic": "https://i0.hdslb.com/cover.jpg",
+                    "owner": {"name": "UP主", "mid": 99},
+                    "duration": 300,
+                    "pages": [
+                        {"page": 1, "cid": 101, "part": "第一集", "duration": 100},
+                        {"page": 2, "cid": 202, "part": "第二集", "duration": 200},
+                    ],
+                    "stat": {"view": 1000, "like": 50},
+                },
+            }
+        elif "/x/frontend/finger/spi" in url:
+            body = {"code": 0, "data": {"b_3": "buvid3_fixture_value"}}
+        elif "/x/web-interface/nav" in url:
+            body = {
+                "code": 0,
+                "data": {
+                    "wbi_img": {
+                        "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                        "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                    }
+                },
+            }
+        elif "/x/web-interface/view/conclusion/get" in url:
+            assert "cid=202" in url
+            body = {
+                "code": 0,
+                "data": {
+                    "code": 0,
+                    "model_result": {
+                        "summary": "官方 AI 总结内容",
+                        "outline": [
+                            {"title": "开篇", "part_outline": [{"timestamp": 65, "content": "核心要点"}]}
+                        ],
+                    },
+                },
+            }
+        else:
+            body = {"code": 0, "data": {"hot": []}}
+        return Payload(url, json.dumps(body).encode(), "application/json")
+
+    doc = await bilibili.extract(
+        target, SimpleNamespace(fetch=fake_fetch), comments=1, sessdata="secret_sess"
+    )
+    assert doc.metadata["transcript_source"] == "bili_ai"
+    assert doc.metadata["part_index"] == 2
+    assert doc.metadata["part_title"] == "第二集"
+    assert doc.metadata["duration"] == 200
+    assert doc.metadata["video_ai_summary"]["summary"] == "官方 AI 总结内容"
+    assert "[01:05] 开篇 · 核心要点" in doc.text
+    assert "原始视频简介" in doc.text
+    assert doc.summary == "官方 AI 总结内容"
+    assert any("SESSDATA=secret_sess" in h.get("Cookie", "") for _, h in calls)
+
+
+@pytest.mark.asyncio
+async def test_bilibili_tier2_subtitle_fallback_and_tier3_desc_only():
+    target = detect_links("https://www.bilibili.com/video/BV1xx411c7mD")[0]
+    cdn_headers = []
+
+    async def fake_subtitle_fetch(platform, url, **kwargs):
+        if "hdslb.com" in url:
+            cdn_headers.append(kwargs.get("headers"))
+            return Payload(
+                url,
+                json.dumps(
+                    {
+                        "body": [
+                            {"from": 1.0, "to": 3.0, "content": "第一句字幕"},
+                            {"from": 50.0, "to": 55.0, "content": "第二段字幕"},
+                        ]
+                    }
+                ).encode(),
+                "application/json",
+            )
+        if "/x/web-interface/view?" in url:
+            body = {
+                "code": 0,
+                "data": {
+                    "bvid": "BV1xx411c7mD",
+                    "cid": 101,
+                    "title": "字幕测试",
+                    "desc": "简介文本",
+                    "pubdate": 1700000000,
+                    "owner": {"name": "UP", "mid": 99},
+                    "duration": 120,
+                    "stat": {},
+                },
+            }
+        elif "/x/frontend/finger/spi" in url:
+            body = {"code": 0, "data": {"b_3": "buvid3_fixture_value"}}
+        elif "/x/web-interface/nav" in url:
+            body = {
+                "code": 0,
+                "data": {
+                    "wbi_img": {
+                        "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                        "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                    }
+                },
+            }
+        elif "/x/web-interface/view/conclusion/get" in url:
+            body = {"code": 0, "data": {"code": 1, "model_result": {}}}
+        elif "/x/player/wbi/v2" in url:
+            body = {
+                "code": 0,
+                "data": {
+                    "subtitle": {
+                        "subtitles": [{"lan": "ai-zh", "subtitle_url": "//aisubtitle.hdslb.com/sub.json"}]
+                    }
+                },
+            }
+        else:
+            body = {"code": 0, "data": {}}
+        return Payload(url, json.dumps(body).encode(), "application/json")
+
+    doc_sub = await bilibili.extract(
+        target, SimpleNamespace(fetch=fake_subtitle_fetch), comments=0, sessdata="secret_sess"
+    )
+    assert doc_sub.metadata["transcript_source"] == "subtitle"
+    assert "[00:01] 第一句字幕" in doc_sub.text
+    assert "[00:50] 第二段字幕" in doc_sub.text
+    assert cdn_headers == [None]
+
+    doc_desc = await bilibili.extract(
+        target, SimpleNamespace(fetch=fake_subtitle_fetch), comments=0, ai_summary=False, subtitle=False
+    )
+    assert doc_desc.metadata["transcript_source"] == "desc_only"
+    assert doc_desc.text == "简介文本"
+
+
+@pytest.mark.asyncio
+async def test_github_pr_merged_state_and_weibo_x_structured_quote():
+    pr_target = detect_links("https://github.com/owner/repo/pull/10")[0]
+    net = AsyncMock()
+    net.fetch.side_effect = [
+        Payload(
+            pr_target.url,
+            json.dumps({"private": False, "topics": ["bot", "qq"], "stargazers_count": 5}).encode(),
+            "application/json",
+        ),
+        Payload(
+            pr_target.url,
+            json.dumps({"title": "PR title", "merged": True, "state": "closed", "body": "fix"}).encode(),
+            "application/json",
+        ),
+    ]
+    pr_doc = await github.extract(pr_target, net, comments=0)
+    assert pr_doc.metadata["kind"] == "pr"
+    assert pr_doc.metadata["state"] == "merged"
+    assert pr_doc.metadata["topics"] == ["bot", "qq"]
+
+    wb_target = detect_links("https://m.weibo.cn/status/12345")[0]
+    wb_net = AsyncMock()
+    wb_net.fetch.return_value = Payload(
+        wb_target.url,
+        json.dumps(
+            {
+                "ok": 1,
+                "data": {
+                    "text": "外层转发评论",
+                    "user": {"screen_name": "张三"},
+                    "retweeted_status": {"text": "被转发原博", "user": {"screen_name": "李四"}},
+                },
+            }
+        ).encode(),
+        "application/json",
+    )
+    wb_doc = await weibo.extract(wb_target, wb_net, include_quote=True)
+    assert wb_doc.metadata["main_text"] == "外层转发评论"
+    assert wb_doc.metadata["quote"] == {"kind": "转发", "author": "李四", "text": "被转发原博"}
+    wb_no_quote = await weibo.extract(wb_target, wb_net, include_quote=False)
+    assert "quote" not in wb_no_quote.metadata
+    assert wb_no_quote.text == "外层转发评论"
+
+    x_target = detect_links("https://x.com/user/status/99")[0]
+    x_net = AsyncMock()
+    x_net.fetch.return_value = Payload(
+        x_target.url,
+        json.dumps(
+            {
+                "tweet": {
+                    "text": "Outer tweet",
+                    "author": {"name": "Alice"},
+                    "quote": {"text": "Quoted text", "author": {"name": "Bob"}},
+                }
+            }
+        ).encode(),
+        "application/json",
+    )
+    x_doc = await x_twitter.extract(x_target, x_net, "fxtwitter", include_quote=True)
+    assert x_doc.metadata["quote"] == {"kind": "引用", "author": "Bob", "text": "Quoted text"}

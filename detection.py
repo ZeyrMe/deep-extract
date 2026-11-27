@@ -122,20 +122,33 @@ def identify_platform(url: str) -> str:
         return "zhihu"
     if host in {"x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com"}:
         return "x_twitter"
-    if any(domain(host, suffix) for suffix in ("nga.cn", "ngabbs.com", "tieba.baidu.com", "douban.com")):
-        return "forum"
+    if any(domain(host, suffix) for suffix in ("nga.cn", "ngabbs.com")):
+        return "nga"
+    if domain(host, "tieba.baidu.com"):
+        return "tieba"
+    if domain(host, "douban.com"):
+        return "douban"
     return "generic"
 
 
-def detect_links(text: str, *, allow_cv: bool = True) -> list[LinkTarget]:
+def detect_links(
+    text: str,
+    *,
+    allow_cv: bool = True,
+    allow_bare_bv: bool = True,
+    allow_bare_av: bool = True,
+    allow_floor: bool = True,
+) -> list[LinkTarget]:
     text = (text or "")[:24000]
     found = [_clean_url(value) for value in URL_RE.findall(text)]
     for bare in ID_RE.findall(URL_RE.sub(" ", text)):
         token = bare.lower()
         if token.startswith("bv"):
-            found.append(f"https://www.bilibili.com/video/BV{bare[2:]}")
+            if allow_bare_bv:
+                found.append(f"https://www.bilibili.com/video/BV{bare[2:]}")
         elif token.startswith("av"):
-            found.append(f"https://www.bilibili.com/video/{token}")
+            if allow_bare_av:
+                found.append(f"https://www.bilibili.com/video/{token}")
         elif allow_cv:
             found.append(f"https://www.bilibili.com/read/cv{token[2:]}")
     result: list[LinkTarget] = []
@@ -150,11 +163,12 @@ def detect_links(text: str, *, allow_cv: bool = True) -> list[LinkTarget]:
         fragment = parts.fragment
         floor = (
             fragment
-            if fragment.startswith(("issuecomment-", "comment-", "reply-", "post-", "pid", "楼"))
+            if allow_floor
+            and fragment.startswith(("issuecomment-", "comment-", "reply-", "post-", "pid", "楼"))
             else ""
         )
         platform = identify_platform(canonical)
-        if not floor and platform in {"forum", "zhihu"}:
+        if allow_floor and not floor and platform in {"nga", "tieba", "douban", "zhihu"}:
             query = dict(parse_qsl(parts.query))
             comment = query.get("comment_id") or query.get("pid")
             if comment and comment.isascii() and comment.isdigit():
@@ -163,7 +177,11 @@ def detect_links(text: str, *, allow_cv: bool = True) -> list[LinkTarget]:
         if platform == "bilibili" and parts.path.startswith("/video/"):
             aid = video_aid(parts.path.split("/")[2])
             if aid:
-                identity = f"video:{aid}"
+                p_val = parse_qs(parts.query).get("p", [""])[0]
+                part_suffix = (
+                    f":p{int(p_val)}" if p_val.isascii() and p_val.isdigit() and int(p_val) > 1 else ""
+                )
+                identity = f"video:{aid}{part_suffix}"
         elif platform == "github":
             identity = parts.path.lower() + (f"#{floor}" if floor else "")
         elif platform == "weibo" and (article_id := weibo_article_id(canonical)):

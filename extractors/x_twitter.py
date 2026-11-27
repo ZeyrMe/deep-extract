@@ -11,7 +11,7 @@ from .base import document
 PROBE = "/jack/status/20"
 
 
-def tweet_fields(row, depth=0):
+def tweet_fields(row, depth=0, *, include_quote=True):
     author = row.get("author") or row.get("user") or {}
     media = row.get("media") or {}
     if isinstance(media, dict):
@@ -32,7 +32,8 @@ def tweet_fields(row, depth=0):
             images.append(MediaItem(item["thumbnail_url"]))
         if item.get("url"):
             images.append(MediaItem(item["url"], "video" if item.get("type") == "video" else "image"))
-    text = row.get("text") or row.get("full_text") or ""
+    main_text = row.get("text") or row.get("full_text") or ""
+    text = main_text
     timestamp = row.get("created_timestamp") or row.get("date_epoch")
     translated = row.get("translation") or {}
     metadata = {key: row[key] for key in ("likes", "replies", "retweets", "views", "lang") if key in row}
@@ -42,10 +43,13 @@ def tweet_fields(row, depth=0):
     if duration:
         metadata["video_duration"] = duration
     quote = row.get("quote") or row.get("qrt")
-    if isinstance(quote, dict) and depth < 2:
-        nested = tweet_fields(quote, depth + 1)
+    if include_quote and isinstance(quote, dict) and depth < 2:
+        nested = tweet_fields(quote, depth + 1, include_quote=include_quote)
         text += f"\n\n引用 · {nested['author']}\n{nested['text']}"
         images.extend(nested["media"])
+        if depth == 0:
+            metadata["main_text"] = main_text
+            metadata["quote"] = {"kind": "引用", "author": nested["author"], "text": nested["text"]}
     return dict(
         title="X 帖子",
         author=author.get("name") or author.get("screen_name") or "",
@@ -58,7 +62,7 @@ def tweet_fields(row, depth=0):
     )
 
 
-async def extract(target, network, source):
+async def extract(target, network, source, *, include_quote=True):
     path = urlsplit(target.url).path
     match = re.fullmatch(r"/([A-Za-z0-9_]+)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?", path)
     if not match:
@@ -72,7 +76,7 @@ async def extract(target, network, source):
     )
     data = response.json()
     row = data.get("tweet") or data
-    fields = tweet_fields(row)
+    fields = tweet_fields(row, include_quote=include_quote)
     if not fields["text"] and not fields["media"]:
         raise SourceError("content_unavailable")
     return document(target, **fields)

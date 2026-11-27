@@ -50,7 +50,11 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         "license": (root.get("license") or {}).get("spdx_id"),
         "updated_at": root.get("updated_at"),
     }
+    topics = root.get("topics")
+    if isinstance(topics, list) and topics:
+        metadata["topics"] = [str(item) for item in topics[:5] if isinstance(item, str)]
     if not route or route[0] in {"blob", "tree"} and route[-1].lower().startswith("readme"):
+        metadata["kind"] = "repo"
         readme = ""
         try:
             endpoint = prefix + "/readme"
@@ -73,6 +77,7 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         )
     if route[0] in {"issues", "pulls", "pull", "releases"} and len(route) == 1:
         collection = "pulls" if route[0] == "pull" else route[0]
+        metadata["kind"] = "list"
         items = await get(f"{prefix}/{collection}?per_page=8")
         return document(
             target,
@@ -88,6 +93,7 @@ async def extract(target, network, base="https://api.github.com", token="", comm
     if route[0] == "releases" and (route[1] in {"tag", "latest"}):
         release_path = "latest" if route[1] == "latest" else "tags/" + quote("/".join(route[2:]), safe="")
         data = await get(f"{prefix}/releases/{release_path}")
+        metadata["kind"] = "release"
         metadata["tag"] = data.get("tag_name")
         return document(
             target,
@@ -102,7 +108,14 @@ async def extract(target, network, base="https://api.github.com", token="", comm
     number = route[1]
     endpoint = "pulls" if route[0] == "pull" else "issues"
     row = await get(f"{prefix}/{endpoint}/{number}")
-    metadata.update(number=number, state=row.get("state"))
+    merged = route[0] == "pull" and bool(row.get("merged"))
+    state = "merged" if merged else row.get("state")
+    metadata.update(
+        kind="pr" if route[0] == "pull" else "issue",
+        number=number,
+        state=state,
+        merged=merged,
+    )
     author = (row.get("user") or {}).get("login", "")
     published = row.get("created_at") or ""
     text = row.get("body") or ""

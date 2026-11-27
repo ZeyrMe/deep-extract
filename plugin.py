@@ -234,11 +234,9 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
             "xiaohongshu": {"official": "https://www.xiaohongshu.com/"},
             "weibo": {"official": "https://m.weibo.cn/"},
             "douyin": {"official": "https://www.douyin.com/"},
-            "forum": {
-                "tieba": "https://tieba.baidu.com/",
-                "douban": "https://www.douban.com/",
-                "nga": "https://bbs.nga.cn/",
-            },
+            "nga": {"official": "https://bbs.nga.cn/"},
+            "tieba": {"official": "https://tieba.baidu.com/"},
+            "douban": {"official": "https://www.douban.com/"},
         }
         queues = {
             "bilibili": configured.bilibili_sources,

@@ -9,6 +9,37 @@ from pydantic import field_validator
 from .ecosystem import ScopeConfig
 
 
+def _expand_platforms(values):
+    if not isinstance(values, list):
+        return values
+    expanded = []
+    for item in values:
+        if item == "forum":
+            expanded.extend(["nga", "tieba", "douban"])
+        elif isinstance(item, str) and item.strip():
+            expanded.append(item.strip())
+    return list(dict.fromkeys(expanded))
+
+
+class ContentKinds(PluginConfigBase):
+    bilibili_video: bool = Field(True, description="哔哩哔哩视频链接")
+    bilibili_bare_bv: bool = Field(True, description="消息中的裸 BV 号")
+    bilibili_bare_av: bool = Field(True, description="消息中的裸 AV 号")
+    bilibili_cv: bool = Field(True, description="哔哩哔哩专栏 CV 链接与裸号")
+    bilibili_dynamic: bool = Field(True, description="哔哩哔哩动态与 opus 链接")
+    bilibili_bangumi: bool = Field(True, description="哔哩哔哩番剧链接")
+    bilibili_ai_summary: bool = Field(True, description="优先获取 B 站官方 AI 视频总结")
+    bilibili_subtitle: bool = Field(True, description="官方 AI 总结不可用时降级获取自动或 CC 字幕")
+    github_repo: bool = Field(True, description="GitHub 仓库主页与 README")
+    github_issue_pr: bool = Field(True, description="GitHub Issue 与 PR")
+    github_release: bool = Field(True, description="GitHub Release 详情")
+    github_list: bool = Field(True, description="GitHub Issues/PRs/Releases 列表页")
+    github_floor: bool = Field(True, description="GitHub Issue/PR 单条评论锚点")
+    comments: bool = Field(True, description="提取公开精选评论")
+    quote_repost: bool = Field(True, description="提取微博与 X 的嵌套转发或引用原帖")
+    floor_anchor: bool = Field(True, description="提取论坛或知乎特定楼层与评论锚点")
+
+
 class Limits(PluginConfigBase):
     dedupe_seconds: int = Field(180, ge=0, le=3600, description="同会话的内容去重窗口（秒）")
     cooldown_seconds: float = Field(5, ge=0, le=60, description="自动解析的会话冷却（秒）")
@@ -31,6 +62,13 @@ class ModelOptions(PluginConfigBase):
 
 class BotOptions(PluginConfigBase):
     enabled: bool = Field(False, description="在范围内的 QQ 群自动输出静默卡片")
+    enabled_platforms: list[str] = Field(
+        default_factory=list, description="限定触发 BOT 静默卡片的平台；留空则跟随已启用平台"
+    )
+    card_theme: Literal["platform", "minimal", "dark"] = Field(
+        "platform", description="卡片视觉主题：platform（按平台风格）、minimal（极简白）、dark（暗色）"
+    )
+    show_video_ai_summary: bool = Field(True, description="在 B 站视频卡片中展示官方 AI 总结或字幕要点")
     card_summary_threshold: int = Field(1000, ge=150, le=10000)
     floor_summary_threshold: int = Field(600, ge=100, le=10000)
     forward_full_text: bool = True
@@ -42,6 +80,11 @@ class BotOptions(PluginConfigBase):
     video: bool = False
     video_megabytes: int = Field(30, ge=1, le=50)
     video_seconds: int = Field(180, ge=1, le=600)
+
+    @field_validator("enabled_platforms", mode="before")
+    @classmethod
+    def normalize_bot_platforms(cls, value):
+        return _expand_platforms(value)
 
 
 class Sources(PluginConfigBase):
@@ -57,11 +100,18 @@ class Sources(PluginConfigBase):
             "weibo",
             "douyin",
             "zhihu",
-            "forum",
+            "nga",
+            "tieba",
+            "douban",
         ]
     )
+    kinds: ContentKinds = Field(default_factory=ContentKinds)
     bilibili_sources: list[Literal["official", "vxbilibili", "external"]] = Field(
         default_factory=lambda: ["official", "vxbilibili", "external"]
+    )
+    bilibili_sessdata_env: str = Field(
+        "",
+        description="可选 B 站登录态 SESSDATA 的环境变量名，仅发往官方 api.bilibili.com 用于获取视频 AI 总结与字幕",
     )
     github_sources: list[str] = Field(default_factory=lambda: ["https://api.github.com"])
     coolapk_sources: list[Literal["coolapk1s", "external", "official"]] = Field(
@@ -81,6 +131,11 @@ class Sources(PluginConfigBase):
     allow_cv: bool = True
     max_comments: int = Field(5, ge=0, le=10)
     max_media_items: int = Field(9, ge=0, le=15)
+
+    @field_validator("enabled_platforms", mode="before")
+    @classmethod
+    def normalize_enabled_platforms(cls, value):
+        return _expand_platforms(value)
 
     @field_validator("github_sources", "external_url")
     @classmethod

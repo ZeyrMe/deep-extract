@@ -17,7 +17,7 @@ async def fetch_page(target, network, *, source="official"):
         parts = urlsplit(url)
         host = "zhuanlan.fxzhihu.com" if parts.path.startswith("/p/") else "www.fxzhihu.com"
         url = urlunsplit(("https", host, parts.path, "redirect=false", ""))
-    if target.platform == "forum" and (host.endswith("nga.cn") or host.endswith("ngabbs.com")):
+    if target.platform == "nga" and (host.endswith("nga.cn") or host.endswith("ngabbs.com")):
         parts = urlsplit(url)
         query = dict(parse_qsl(parts.query))
         query["__output"] = "11"
@@ -160,7 +160,7 @@ async def zhihu(target, network, source="official"):
     return article(target, response, selectors=".RichContent-inner, .Post-RichTextContainer, article, main")
 
 
-async def forum(target, network):
+async def nga(target, network):
     response = await fetch_page(target, network)
     host = urlsplit(response.url).hostname or ""
     if host.endswith(("nga.cn", "ngabbs.com")):
@@ -175,6 +175,7 @@ async def forum(target, network):
                 row = {}
             data = row.get("data") or {}
             thread = data.get("__T") or {}
+            forum_info = data.get("__F") or {}
             replies = data.get("__R") or []
             if isinstance(replies, dict):
                 replies = list(replies.values())
@@ -187,13 +188,34 @@ async def forum(target, network):
                 post = replies[0]
                 text = plain(post.get("content"))
                 if text:
+                    metadata = {}
+                    if isinstance(forum_info, dict) and forum_info.get("name"):
+                        metadata["forum_name"] = str(forum_info["name"])
+                    if post.get("lou") is not None:
+                        metadata["floor"] = str(post["lou"])
+                    if thread.get("replies") is not None:
+                        metadata["replies"] = thread.get("replies")
                     return document(
                         target,
                         title=plain(thread.get("subject")) or "NGA 帖子",
-                        author=str(post.get("authorid") or ""),
+                        author=str(post.get("author") or post.get("authorid") or ""),
                         text=text,
                         published_at=iso(post.get("postdate")),
+                        metadata=metadata,
                     )
             if target.floor_target:
                 raise SourceError("floor_unavailable")
     return article(target, response, selectors=".post-content, .d_post_content, .rich-content, article, main")
+
+
+async def tieba(target, network):
+    response = await fetch_page(target, network)
+    return article(target, response, selectors=".d_post_content, .p_content, article, main")
+
+
+async def douban(target, network):
+    response = await fetch_page(target, network)
+    return article(target, response, selectors=".rich-content, .topic-content, #link-report, article, main")
+
+
+forum = nga

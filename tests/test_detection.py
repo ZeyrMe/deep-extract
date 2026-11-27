@@ -23,3 +23,25 @@ def test_single_digit_codec_names_are_not_bare_links():
     assert len(detect_links("av12 cv12")) == 2
     assert detect_links("https://www.bilibili.com/video/av1")[0].platform == "bilibili"
     assert detect_links("https://www.bilibili.com/read/cv1")[0].platform == "bilibili"
+
+
+def test_split_forum_platforms_and_bilibili_part_identity():
+    rows = detect_links(
+        "https://bbs.nga.cn/read.php?tid=1&pid=22 https://tieba.baidu.com/p/33?pid=44 "
+        "https://movie.douban.com/subject/55"
+    )
+    assert [row.platform for row in rows] == ["nga", "tieba", "douban"]
+    assert rows[0].floor_target == "pid22"
+    assert rows[1].floor_target == "pid44"
+
+    p1 = detect_links("https://www.bilibili.com/video/av2?p=1")[0]
+    p2 = detect_links("https://www.bilibili.com/video/BV1xx411c7mD?p=2")[0]
+    assert p1.doc_id != p2.doc_id
+
+
+def test_bare_id_and_floor_detection_flags():
+    text = "BV1xx411c7mD av12 cv12 https://github.com/a/b/issues/1#issuecomment-2"
+    assert [t.platform for t in detect_links(text, allow_bare_bv=False)] == ["github", "bilibili", "bilibili"]
+    assert len(detect_links(text, allow_bare_bv=False, allow_bare_av=False, allow_cv=False)) == 1
+    no_floor = detect_links("https://github.com/a/b/issues/1#issuecomment-2", allow_floor=False)[0]
+    assert no_floor.floor_target == ""

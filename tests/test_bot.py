@@ -12,7 +12,8 @@ from deep_extract.ecosystem import ChatIdentity, optional_api
 from deep_extract.models import NormalizedDoc
 from deep_extract.plugin import Plugin
 from deep_extract.renderer.paginator import CardBlock, paginate
-from deep_extract.renderer.render import render_cards
+from deep_extract.renderer.render import render_cards, split_tall
+from deep_extract.renderer.templates import card
 from deep_extract.router import RequestRouter
 from maibot_sdk.capabilities.render import RenderCapability
 from maibot_sdk.context import PluginContext
@@ -261,3 +262,123 @@ async def test_render_uses_sdk_viewport_and_no_network(tmp_path):
     assert kwargs["viewport"] == {"width": 760, "height": 1400}
     assert kwargs["allow_network"] is False
     assert "&lt;script&gt;" in kwargs["html"]
+
+
+@pytest.mark.asyncio
+async def test_bot_enabled_platforms_restricts_cards_only():
+    cfg = Config(
+        bot={"enabled": True, "enabled_platforms": ["bilibili"]},
+        limits={"cooldown_seconds": 0},
+        insights_enabled=True,
+    )
+    plugin = configured_hook(cfg)
+    try:
+        assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
+        await asyncio.gather(*plugin.jobs)
+        assert plugin.process_share.await_args.args[2] is False
+        plugin.jobs.clear()
+        assert await plugin.passive_extract(inbound("https://www.bilibili.com/video/av2")) == {
+            "action": "abort"
+        }
+        await asyncio.gather(*plugin.jobs)
+        assert plugin.process_share.await_args.args[2] is True
+    finally:
+        await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+async def test_bilibili_ai_summary_card_and_duration_badge(monkeypatch):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config()
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
+    stream = io.BytesIO()
+    Image.new("RGB", (320, 180), "#336699").save(stream, format="JPEG")
+    plugin.media = SimpleNamespace(image=AsyncMock(return_value=(stream.getvalue(), (320, 180))))
+    render = AsyncMock(return_value=[b"card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+    doc = NormalizedDoc(
+        "doc_bili",
+        "bilibili",
+        "https://www.bilibili.com/video/BV1xx411c7mD",
+        "https://www.bilibili.com/video/BV1xx411c7mD",
+        title="B 站测试",
+        author="UP主",
+        text="AI 总结\n\n简介",
+        media=[],
+        metadata={
+            "duration": 125,
+            "description": "简介",
+            "video_ai_summary": {
+                "summary": "要点总览",
+                "outline": [{"time": "01:05", "text": "章节一"}],
+            },
+        },
+    )
+    from deep_extract.models import MediaItem
+
+    doc.media = [MediaItem("https://i0.hdslb.com/cover.jpg")]
+    await plugin.send_doc(doc, "stream")
+    blocks = render.await_args.args[2]
+    assert blocks[0].kind == "image" and blocks[0].duration == "02:05"
+    assert blocks[1].kind == "callout" and blocks[1].title == "B 站 AI 视频要点"
+    assert "[01:05] 章节一" in blocks[1].text
+
+
+def test_platform_skins_themes_and_dynamic_split_tall():
+    gh = NormalizedDoc(
+        "g1",
+        "github",
+        "https://github.com/a/b/pull/1",
+        "https://github.com/a/b/pull/1",
+        title="PR Title",
+        author="dev",
+        metadata={"kind": "pr", "state": "merged", "language": "Python", "stars": 10},
+    )
+    gh_html = card(
+        gh,
+        [CardBlock(text="## Header\n\n```py\nprint('<xss>')\n```\n\n- **item**", kind="markdown")],
+        1,
+        2,
+        "深读",
+    )
+    assert "pill-purple'>Merged" in gh_html
+    assert "<h3>Header</h3>" in gh_html
+    assert "&lt;xss&gt;" in gh_html and "<script>" not in gh_html
+    cont_html = card(gh, [CardBlock(text="next")], 2, 2, "深读")
+    assert "cont-head" in cont_html and ">Merged<" not in cont_html
+
+    nga_doc = NormalizedDoc(
+        "n1",
+        "nga",
+        "https://bbs.nga.cn/read.php?tid=1",
+        "https://bbs.nga.cn/read.php?tid=1",
+        title="NGA",
+        metadata={"forum_name": "议事厅", "floor": "5"},
+    )
+    nga_html = card(nga_doc, [CardBlock(text="正文")], 1, 1, "深读")
+    assert "#fff8e6" in nga_html and "议事厅 · #5" in nga_html
+
+    wb_doc = NormalizedDoc(
+        "w1", "weibo", "https://m.weibo.cn/status/1", "https://m.weibo.cn/status/1", author="Alice"
+    )
+    wb_html = card(
+        wb_doc,
+        [
+            CardBlock(text="主文"),
+            CardBlock(text="被转发", kind="quote", title="转发 · Bob"),
+            CardBlock(text="译文", kind="translation", title="简中译文"),
+        ],
+        1,
+        1,
+        "深读",
+        theme="dark",
+    )
+    assert "#0d1117" in wb_html and "quote-card" in wb_html and "translation-box" in wb_html
+
+    tall = Image.new("RGB", (600, 4500), "#161b22")
+    raw = io.BytesIO()
+    tall.save(raw, format="PNG")
+    tiles = split_tall(raw.getvalue())
+    assert len(tiles) == 2
+    with Image.open(io.BytesIO(tiles[0])) as first_tile:
+        assert first_tile.getpixel((0, 0)) == (22, 27, 34)

@@ -12,10 +12,15 @@ class CardBlock:
     text: str = ""
     image: bytes = b""
     height: int = 0
+    kind: str = "text"
+    title: str = ""
+    meta: str = ""
+    duration: str = ""
 
 
-def text_chunks(text):
+def text_chunks(text, *, kind="text", title="", meta=""):
     start = 0
+    first = True
     while len(text) - start > CHUNK_CHARS:
         end = start + CHUNK_CHARS
         for pattern in BOUNDARIES:
@@ -23,23 +28,32 @@ def text_chunks(text):
             if boundaries:
                 end = boundaries[-1].end()
                 break
-        yield CardBlock(text=text[start:end])
+        chunk_title = title if first else (f"{title}（续）" if title else "")
+        yield CardBlock(text=text[start:end], kind=kind, title=chunk_title, meta=meta if first else "")
         start = end
+        first = False
     if start < len(text):
-        yield CardBlock(text=text[start:])
+        chunk_title = title if first else (f"{title}（续）" if title else "")
+        yield CardBlock(text=text[start:], kind=kind, title=chunk_title, meta=meta if first else "")
 
 
 def paginate(blocks, max_pages, budget=1350):
     pages = [[]]
     height = 0
     for block in blocks:
-        chunks = [block] if block.image else text_chunks(block.text)
+        chunks = (
+            [block]
+            if block.image
+            else list(text_chunks(block.text, kind=block.kind, title=block.title, meta=block.meta))
+        )
         for chunk in chunks:
-            size = (
-                min(chunk.height, 900) + 24
-                if chunk.image
-                else (len(chunk.text) // 30 + chunk.text.count("\n") + 1) * 35 + 12
-            )
+            if chunk.image:
+                size = min(chunk.height, 900) + 24
+            else:
+                extra = 56 if chunk.title else 12
+                if chunk.kind == "comments":
+                    extra += 24
+                size = (len(chunk.text) // 30 + chunk.text.count("\n") + 1) * 35 + extra
             if pages[-1] and height + size > budget:
                 if len(pages) == max_pages:
                     return pages, True

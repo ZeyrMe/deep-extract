@@ -11,6 +11,9 @@ allow_private = false
 
 [bot]
 enabled = false
+enabled_platforms = []
+card_theme = "platform"
+show_video_ai_summary = true
 translate = false
 forward_full_text = true
 layout = "card_direct_attachments_forward"
@@ -21,7 +24,26 @@ summarize = true
 auto_image_grid = false
 
 [sources]
+bilibili_sessdata_env = ""
 github_sources = ["https://api.github.com"]
 github_token_env = ""
 external_url = ""
 external_token_env = ""
+
+[sources.kinds]
+bilibili_video = true
+bilibili_bare_bv = true
+bilibili_bare_av = true
+bilibili_cv = true
+bilibili_dynamic = true
+bilibili_bangumi = true
+bilibili_ai_summary = true
+bilibili_subtitle = true
+github_repo = true
+github_issue_pr = true
+github_release = true
+github_list = true
+github_floor = true
+comments = true
+quote_repost = true
+floor_anchor = true

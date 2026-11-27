@@ -16,6 +16,7 @@ from .processors.language import language
 from .processors.summarizer import summarize, transform
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
+from .renderer.templates import format_duration
 
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
@@ -89,7 +90,9 @@ class BotMixin:
             or not await self.in_scope(chat)
         ):
             return CONTINUE
-        output = self.config.bot.enabled and only_share
+        allowed_bot = set(self.config.bot.enabled_platforms)
+        bot_targets = [target for target in targets if not allowed_bot or target.platform in allowed_bot]
+        output = self.config.bot.enabled and only_share and bool(bot_targets)
         if output:
             observed = await optional_api(
                 self.ctx,
@@ -120,27 +123,31 @@ class BotMixin:
         return ABORT if output else CONTINUE
 
     async def process_share(self, targets, chat, output, timestamp):
+        allowed_bot = set(self.config.bot.enabled_platforms)
         canonical = set()
         skipped = 0
         for target in targets:
+            send_card = output and (not allowed_bot or target.platform in allowed_bot)
             try:
                 resolved = await self.service.resolve(target)
                 if resolved.doc_id in canonical or self.router.duplicate(chat.stream_id, resolved.doc_id):
-                    skipped += 1
+                    if send_card:
+                        skipped += 1
                     continue
                 canonical.add(resolved.doc_id)
                 doc = await self.service.get(resolved, resolved=True)
                 await self.ingest_shared(doc, chat, timestamp)
-                if output:
+                if send_card and (not allowed_bot or doc.platform in allowed_bot):
                     await self.send_doc(doc, chat.stream_id)
             except Exception as exc:
                 if not isinstance(exc, (SourceError, OSError, TimeoutError)):
                     self.ctx.logger.warning("静默深读任务失败 (%s)", type(exc).__name__)
-                if output:
+                if send_card:
                     await self.try_send(
                         self.ctx.send.text, f"暂时无法提取，原链接\n{public_url(target.url)}", chat.stream_id
                     )
-        if output and skipped == len(targets):
+        expected = sum(1 for t in targets if not allowed_bot or t.platform in allowed_bot)
+        if output and expected and skipped == expected:
             await self.try_send(self.ctx.send.text, "这条链接近期已解析。", chat.stream_id)
 
     async def try_send(self, operation, *args, **kwargs):
@@ -167,7 +174,24 @@ class BotMixin:
 
     async def send_doc(self, doc, stream_id):
         bot = self.config.bot
-        text, translation, long = await self.card_content(doc)
+        video_ai = (
+            doc.metadata.get("video_ai_summary")
+            if (doc.platform == "bilibili" and bot.show_video_ai_summary)
+            else None
+        )
+        transcript_source = doc.metadata.get("transcript_source")
+        if video_ai:
+            ai_parts = []
+            if video_ai.get("summary"):
+                ai_parts.append(str(video_ai["summary"]))
+            if video_ai.get("outline"):
+                ai_parts.append(
+                    "\n".join(f"[{item['time']}] {item['text']}" for item in video_ai["outline"][:12])
+                )
+            text = "\n\n".join(ai_parts) or doc.text
+            translation, long = "", False
+        else:
+            text, translation, long = await self.card_content(doc)
         repository_home = doc.platform == "github" and len(urlsplit(doc.url).path.strip("/").split("/")) == 2
         description = doc.metadata.get("description") if repository_home else None
         if long and description and not text.startswith(description):
@@ -186,29 +210,62 @@ class BotMixin:
             except (SourceError, OSError, TimeoutError):
                 continue
         cover = next(iter(pictures), None)
+        text_kind = "markdown" if doc.platform == "github" else "text"
         body = []
         for block in doc.blocks:
             if block.kind == "text" and block.text:
-                body.append(CardBlock(text=block.text))
+                body.append(CardBlock(text=block.text, kind=text_kind))
             elif block.url in inline and block.url in pictures:
                 raw, (_, height) = pictures[block.url]
-                body.append(CardBlock(image=raw, height=height))
+                body.append(CardBlock(image=raw, height=height, kind="image"))
         if not body and doc.text:
-            body = [CardBlock(text=part) for part in doc.text.split("\n\n")]
-        main = [CardBlock(text=text)] if long else list(body)
-        if translation and translation != doc.text:
-            main.append(CardBlock(text="简中译文\n" + translation))
-        if cover and (long or cover not in inline):
+            if doc.platform == "github":
+                body = [CardBlock(text=doc.text, kind="markdown")]
+            else:
+                body = [CardBlock(text=part) for part in doc.text.split("\n\n")]
+
+        duration_label = format_duration(doc.metadata.get("duration")) if doc.platform == "bilibili" else ""
+        quote_data = doc.metadata.get("quote") if isinstance(doc.metadata.get("quote"), dict) else None
+
+        if video_ai:
+            main = [CardBlock(text=text, kind="callout", title="B 站 AI 视频要点")]
+            desc = doc.metadata.get("description")
+            if desc:
+                main.append(CardBlock(text=str(desc)[:400]))
+        elif long:
+            if doc.platform == "bilibili" and transcript_source == "subtitle":
+                main = [CardBlock(text=text, kind="callout", title="字幕提炼要点")]
+            else:
+                main = [CardBlock(text=text, kind=text_kind if doc.platform == "github" else "text")]
+        elif quote_data and doc.metadata.get("main_text"):
+            main = [
+                CardBlock(text=str(doc.metadata["main_text"])),
+                CardBlock(
+                    text=str(quote_data.get("text") or ""),
+                    kind="quote",
+                    title=f"{quote_data.get('kind', '引用')} · {quote_data.get('author', '')}".strip(" ·"),
+                ),
+            ]
+        else:
+            main = list(body)
+
+        if cover and doc.platform == "bilibili" and duration_label:
             raw, (_, height) = pictures[cover]
-            main.append(CardBlock(image=raw, height=height))
+            main.insert(0, CardBlock(image=raw, height=height, kind="image", duration=duration_label))
+        if translation and translation != doc.text:
+            main.append(CardBlock(text=translation, kind="translation", title="简中译文"))
+        if cover and (long or cover not in inline) and not (doc.platform == "bilibili" and duration_label):
+            raw, (_, height) = pictures[cover]
+            main.append(CardBlock(image=raw, height=height, kind="image"))
         if doc.comments and not doc.floor_target:
             main.append(
                 CardBlock(
-                    text="精选评论\n"
-                    + "\n\n".join(f"{comment.author} · {comment.text[:300]}" for comment in doc.comments)
+                    text="\n\n".join(f"{comment.author} · {comment.text[:300]}" for comment in doc.comments),
+                    kind="comments",
+                    title="精选评论",
                 )
             )
-        title = "内容概要" if long else "深读"
+        title = "内容概要" if (long or video_ai) else "深读"
         primary = await render_cards(self, doc, main, title, bot.max_pages)
         originals = (
             await render_cards(self, doc, body, "完整正文", bot.max_pages)

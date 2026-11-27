@@ -32,20 +32,62 @@ PATHS = {
     "weibo": r"/(?:status/[^/]+|detail/[^/]+|[0-9]+/[^/]+|ttarticle(?:/|$))",
     "douyin": r"/(?:video|note|share/video|share/note)/[0-9]+",
     "zhihu": r"/(?:question|answer|p|pin)/[0-9]+",
-    "forum": r"/(?:read\.php|tucao\.php|p/[0-9]+|group/topic/[0-9]+|subject/[0-9]+)",
+    "nga": r"/(?:read\.php|tucao\.php)",
+    "tieba": r"/p/[0-9]+",
+    "douban": r"/(?:group/topic/[0-9]+|subject/[0-9]+|review/[0-9]+|note/[0-9]+)",
 }
 
 
-def supported(target):
+def _kind_allowed(target, kinds) -> bool:
+    if kinds is None:
+        return True
+    parts = urlsplit(target.url)
+    host = (parts.hostname or "").lower()
+    path = parts.path
+    if target.platform == "bilibili":
+        if host in {"b23.tv", "bili2233.cn"}:
+            return any(
+                (
+                    kinds.bilibili_video,
+                    kinds.bilibili_cv,
+                    kinds.bilibili_dynamic,
+                    kinds.bilibili_bangumi,
+                )
+            )
+        if path.startswith("/video/"):
+            return kinds.bilibili_video
+        if path.startswith("/read/"):
+            return kinds.bilibili_cv
+        if path.startswith("/bangumi/"):
+            return kinds.bilibili_bangumi
+        if path.startswith("/opus/") or host == "t.bilibili.com" or re.fullmatch(r"/[0-9]+/?", path):
+            return kinds.bilibili_dynamic
+    if target.platform == "github":
+        route = [item for item in path.strip("/").split("/")[2:] if item]
+        if not route or route[0] in {"blob", "tree"}:
+            return kinds.github_repo
+        if route[0] in {"issues", "pulls", "pull", "releases"} and len(route) == 1:
+            return kinds.github_list
+        if route[0] == "releases":
+            return kinds.github_release
+        if route[0] in {"issues", "pull"}:
+            if target.floor_target and not kinds.github_floor:
+                return False
+            return kinds.github_issue_pr
+    return True
+
+
+def supported(target, kinds=None):
     parts = urlsplit(target.url)
     if parts.hostname == "card.weibo.com":
         return bool(weibo_article_id(target.url))
     if parts.path != "/" and parts.hostname in SHORT_HOSTS and target.platform != "xiaoheihe":
-        return True
+        return _kind_allowed(target, kinds)
     pattern = PATHS.get(target.platform)
-    return bool(pattern and re.match(pattern, parts.path, re.I)) or (
+    matched = bool(pattern and re.match(pattern, parts.path, re.I)) or (
         target.platform == "douyin" and bool(re.search(r"(?:^|&)modal_id=[0-9]+(?:&|$)", parts.query))
     )
+    return matched and _kind_allowed(target, kinds)
 
 
 def is_short(target):
@@ -64,10 +106,21 @@ class ExtractionService:
         self.locks = [asyncio.Lock() for _ in range(64)]
 
     def matches(self, value):
+        kinds = getattr(self.sources, "kinds", None)
+        allow_cv = self.sources.allow_cv and (kinds.bilibili_cv if kinds else True)
+        allow_bare_bv = kinds.bilibili_bare_bv if kinds else True
+        allow_bare_av = kinds.bilibili_bare_av if kinds else True
+        allow_floor = kinds.floor_anchor if kinds else True
         return [
             target
-            for target in detect_links(value, allow_cv=self.sources.allow_cv)
-            if target.platform in self.sources.enabled_platforms and supported(target)
+            for target in detect_links(
+                value,
+                allow_cv=allow_cv,
+                allow_bare_bv=allow_bare_bv,
+                allow_bare_av=allow_bare_av,
+                allow_floor=allow_floor,
+            )
+            if target.platform in self.sources.enabled_platforms and supported(target, kinds=kinds)
         ]
 
     async def resolve(self, target):
@@ -124,8 +177,10 @@ class ExtractionService:
     def operations(self, target):
         platform = target.platform
         sources = self.sources
+        kinds = getattr(sources, "kinds", None)
         net = self.network
-        comments = sources.max_comments
+        comments = sources.max_comments if (not kinds or kinds.comments) else 0
+        include_quote = kinds.quote_repost if kinds else True
         external_operation = partial(
             external.extract,
             target,
@@ -141,9 +196,23 @@ class ExtractionService:
                     partial(github.extract, target, net, base=source, token=token, comments=comments),
                 )
         elif platform == "bilibili":
+            sessdata = os.environ.get(getattr(sources, "bilibili_sessdata_env", "") or "", "")
+            ai_summary = kinds.bilibili_ai_summary if kinds else True
+            subtitle = kinds.bilibili_subtitle if kinds else True
             for source in sources.bilibili_sources:
                 if source == "official":
-                    yield source, partial(bilibili.extract, target, net, comments=comments)
+                    yield (
+                        source,
+                        partial(
+                            bilibili.extract,
+                            target,
+                            net,
+                            comments=comments,
+                            sessdata=sessdata,
+                            ai_summary=ai_summary,
+                            subtitle=subtitle,
+                        ),
+                    )
                 elif source == "vxbilibili":
                     yield source, partial(bilibili.mirror, target, net)
                 elif sources.external_url:
@@ -151,7 +220,7 @@ class ExtractionService:
         elif platform == "x_twitter":
             for source in sources.twitter_sources:
                 if source != "external":
-                    yield source, partial(x_twitter.extract, target, net, source)
+                    yield source, partial(x_twitter.extract, target, net, source, include_quote=include_quote)
                 elif sources.external_url:
                     yield source, external_operation
         elif platform == "wechat":
@@ -172,8 +241,12 @@ class ExtractionService:
                     yield source, partial(web_platforms.zhihu, target, net, source)
                 elif sources.external_url:
                     yield source, external_operation
-        elif platform in {"xiaohongshu", "weibo", "douyin", "forum"}:
-            extractor = weibo.extract if platform == "weibo" else getattr(web_platforms, platform)
+        elif platform == "weibo":
+            yield "official", partial(weibo.extract, target, net, include_quote=include_quote)
+            if sources.external_url:
+                yield "external", external_operation
+        elif platform in {"xiaohongshu", "douyin", "nga", "tieba", "douban"}:
+            extractor = getattr(web_platforms, platform)
             yield "official", partial(extractor, target, net)
             if sources.external_url:
                 yield "external", external_operation
