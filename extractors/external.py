@@ -27,9 +27,6 @@ async def extract(target, network, endpoint, token):
     if not endpoint:
         raise SourceError("external_not_configured")
     headers = {"Authorization": f"Bearer {token}"} if token else None
-    endpoint_host = urlsplit(endpoint).hostname
-    if not endpoint_host or endpoint_host in {"localhost", "127.0.0.1", "::1"}:
-        raise SourceError("external_endpoint_denied")
     response = await network.fetch(
         target.platform,
         endpoint,

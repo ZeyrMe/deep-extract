@@ -2,9 +2,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links
 from deep_extract.extractors import github
+from deep_extract.models import NormalizedDoc
 from deep_extract.network import Network, Payload, SourceError, public_address
 from deep_extract.plugin import Plugin
 from deep_extract.router import RequestRouter
@@ -52,3 +54,29 @@ async def test_network_pins_public_address_and_drops_auth_after_redirect(monkeyp
 async def test_public_address_denies_private_addresses():
     with pytest.raises(SourceError, match="address_denied"):
         await public_address("127.0.0.1", 443)
+
+
+@pytest.mark.asyncio
+async def test_tool_long_doc_is_paginated_and_searchable(tmp_path):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config(
+        model={"summarize": False, "page_chars": 200, "llm_summary_threshold": 200}
+    )
+    plugin.cache = CacheStore(tmp_path)
+    doc = NormalizedDoc(
+        "doc_test",
+        "github",
+        "https://github.com/a/b",
+        "https://github.com/a/b",
+        text="甲" * 240 + "需要定位" + "乙" * 220,
+    )
+    plugin.cache.put_doc(doc)
+    plugin.service = True
+    plugin.load_doc = AsyncMock(return_value=doc)
+    context = {"platform": "qq", "group_id": "123", "user_id": "456"}
+    result = (await plugin.tool_extract(doc.url, **context))["data"]
+    assert "text" not in result and result["page_count"] == 3
+    assert result["summary"] == "甲" * 200 + "…"
+    inspected = await plugin.tool_inspect(doc.doc_id, keyword="需要定位", **context)
+    assert inspected["data"]["matches"][0]["page"] == 2
+    assert not (await plugin.tool_inspect(doc.doc_id, page=4, **context))["success"]

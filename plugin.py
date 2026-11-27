@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from urllib.parse import urlsplit
 
 from maibot_sdk import API, MaiBotPlugin, Tool
 from maibot_sdk.config_widgets import ConfigWidget, ConfigWidgetState
@@ -89,11 +90,21 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         chat = ChatIdentity.from_message({**kwargs, **(kwargs.get("message") or {})})
         return chat if chat.anchor else self.routes.get(chat.stream_id, chat)
 
-    def public_doc(self, doc):
+    def public_doc(self, doc, *, include_blocks=False):
         value = doc.to_dict()
         value["text"] = doc.text[:30000]
-        value.pop("blocks")
-        value["media"] = [{**item, "url": public_url(item["url"])} for item in value["media"]]
+        blocks = value.pop("blocks")
+        if include_blocks:
+            value["blocks"] = [
+                {**block, "url": public_url(block["url"]), "text": block["text"][:700]}
+                for block in blocks[:40]
+            ]
+        image_index = 0
+        for item in value["media"]:
+            item["url"] = public_url(item["url"])
+            if item["kind"] == "image":
+                image_index += 1
+                item["image_index"] = image_index
         return value
 
     async def load_doc(self, value):
@@ -179,7 +190,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
     @API("extract", public=True, version="1")
     async def api_extract(self, url, **kwargs):
         try:
-            return envelope(self.public_doc(await self.load_doc(url)))
+            return envelope(self.public_doc(await self.load_doc(url), include_blocks=True))
         except (SourceError, OSError, TimeoutError) as exc:
             return envelope(error=str(exc) if isinstance(exc, SourceError) else "source_unavailable")
 
@@ -199,23 +210,63 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
             self.check_job = asyncio.create_task(self.check_sources())
 
     async def check_sources(self):
+        configured = self.config.sources
         probes = {
-            "github": "https://api.github.com/repos/Mai-with-u/MaiBot",
-            "bilibili": "https://api.bilibili.com/x/web-interface/view?aid=2",
-            "x_twitter": "https://api.fxtwitter.com/jack/status/20/zh-cn",
-            "coolapk": "https://www.coolapk1s.com/",
-            "wechat": "https://mp.weixin.qq.com/",
-            "xiaoheihe": "https://www.xiaoheihe.cn/",
+            "github": {
+                source: source.rstrip("/") + "/repos/Mai-with-u/MaiBot"
+                for source in configured.github_sources
+            },
+            "bilibili": {
+                "official": "https://api.bilibili.com/x/web-interface/view?aid=2",
+                "vxbilibili": "https://www.vxbilibili.com/",
+            },
+            "x_twitter": {
+                "fxtwitter": "https://api.fxtwitter.com/jack/status/20/zh-cn",
+                "vxtwitter": "https://api.vxtwitter.com/jack/status/20",
+            },
+            "coolapk": {"coolapk1s": "https://www.coolapk1s.com/", "official": "https://www.coolapk.com/"},
+            "zhihu": {
+                "official": "https://www.zhihu.com/",
+                "fxzhihu": "https://www.fxzhihu.com/question/586886503/answer/2922442098?redirect=false",
+            },
+            "wechat": {"official": "https://mp.weixin.qq.com/"},
+            "xiaoheihe": {"official": "https://www.xiaoheihe.cn/"},
+            "xiaohongshu": {"official": "https://www.xiaohongshu.com/"},
+            "weibo": {"official": "https://m.weibo.cn/"},
+            "douyin": {"official": "https://www.douyin.com/"},
+            "forum": {
+                "tieba": "https://tieba.baidu.com/",
+                "douban": "https://www.douban.com/",
+                "nga": "https://bbs.nga.cn/",
+            },
         }
+        queues = {
+            "bilibili": configured.bilibili_sources,
+            "x_twitter": configured.twitter_sources,
+            "coolapk": configured.coolapk_sources,
+            "zhihu": configured.zhihu_sources,
+        }
+        slots = asyncio.Semaphore(4)
+        self.health = {}
 
-        async def check(platform, url):
-            try:
-                await self.network.fetch(platform, url, limit=500_000)
-                self.health[platform] = "可达"
-            except (SourceError, TimeoutError, OSError):
-                self.health[platform] = "不可达"
+        async def check(platform, name, url):
+            async with slots:
+                label = platform + "/" + (name if platform != "github" else urlsplit(url).hostname)
+                try:
+                    await self.network.fetch(platform, url, resolve_only=True)
+                    self.health[label] = "可达"
+                except (SourceError, TimeoutError, OSError):
+                    self.health[label] = "不可达"
 
-        await asyncio.gather(*(check(platform, url) for platform, url in probes.items()))
+        await asyncio.gather(
+            *(
+                check(platform, name, url)
+                for platform, sources in probes.items()
+                if platform in configured.enabled_platforms
+                for name, url in sources.items()
+                if name in queues.get(platform, sources)
+            )
+        )
 
 
 def create_plugin():

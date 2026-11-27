@@ -152,7 +152,7 @@ class ExtractionService:
         elif platform == "coolapk":
             for source in sources.coolapk_sources:
                 if source != "external":
-                    yield source, partial(coolapk.extract, target, net, source)
+                    yield source, partial(coolapk.extract, target, net, source, comments)
                 elif sources.external_url:
                     yield source, external_operation
         elif platform == "zhihu":

@@ -146,6 +146,13 @@ async def extract(target, network, comments=5):
             try:
                 response = await get("/x/v2/reply", type=1, oid=aid, sort=2, pn=1, ps=max(5, comments))
             except SourceError:
+                try:
+                    fingerprint = await get("/x/frontend/finger/spi")
+                    buvid = fingerprint.get("b_3") or ""
+                    if re.fullmatch(r"[A-Za-z0-9-]{8,100}", buvid):
+                        headers["Cookie"] = f"buvid3={buvid}"
+                except (SourceError, OSError, TimeoutError):
+                    pass
                 nav = (
                     await network.fetch(
                         "bilibili",
