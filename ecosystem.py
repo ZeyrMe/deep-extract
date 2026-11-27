@@ -83,7 +83,11 @@ async def optional_api(ctx, name, **kwargs):
         async with asyncio.timeout(2):
             if await ctx.api.get(name, version="1"):
                 result = await ctx.api.call(name, version="1", **kwargs)
-                if isinstance(result, dict) and result.get("success", True):
+                while isinstance(result, dict) and "result" in result and "schema_version" not in result:
+                    if result.get("success") is not True:
+                        return None
+                    result = result["result"]
+                if isinstance(result, dict) and result.get("success", True) is True:
                     return result.get("data", result)
     except Exception:
         return None

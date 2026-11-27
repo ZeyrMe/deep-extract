@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 from types import SimpleNamespace
@@ -26,23 +27,122 @@ def inbound(text):
     )
 
 
-@pytest.mark.asyncio
-async def test_silent_hook_reserves_exact_stream_and_preserves_conversation():
+def configured_hook(config, *, call=None, open_session=None):
     plugin = Plugin()
-    plugin._plugin_config_instance = Config(bot={"enabled": True}, limits={"cooldown_seconds": 0})
+    plugin._plugin_config_instance = config
     plugin._ctx = SimpleNamespace(
-        api=SimpleNamespace(get=AsyncMock(return_value=None)),
-        chat=SimpleNamespace(open_session=AsyncMock(return_value={"stream_id": "qq-stream"})),
+        api=SimpleNamespace(get=AsyncMock(return_value=call is not None), call=call),
+        chat=SimpleNamespace(open_session=open_session or AsyncMock(return_value={"stream_id": "qq-stream"})),
     )
     plugin.service = SimpleNamespace(matches=detect_links)
-    plugin.router = RequestRouter(cooldown_seconds=0)
+    plugin.router = RequestRouter(cooldown_seconds=config.limits.cooldown_seconds)
     plugin.process_share = AsyncMock()
+    return plugin
+
+
+def api_result(data, *, success=True):
+    return {"success": True, "result": {"schema_version": 1, "success": success, "data": data}}
+
+
+@pytest.mark.asyncio
+async def test_silent_hook_reserves_exact_stream_and_preserves_conversation():
+    plugin = configured_hook(Config(bot={"enabled": True}, limits={"cooldown_seconds": 0}))
     assert await plugin.passive_extract(inbound("帮我解读 https://github.com/a/b")) == {"action": "continue"}
     assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "abort"}
     await plugin.on_unload()
     plugin.ctx.chat.open_session.assert_awaited_once_with(
         "qq", "group", group_id="123", account_id="bot", scope=""
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("insights_enabled", [False, True])
+async def test_observation_group_remains_silent(insights_enabled):
+    call = AsyncMock(return_value=api_result({"value": True}))
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=insights_enabled), call=call)
+    try:
+        assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
+        plugin.ctx.chat.open_session.assert_not_awaited()
+        call.assert_awaited_once_with(
+            "zeyr.mai-insights.is_observation_group", version="1", platform="qq", group_id="123"
+        )
+        if insights_enabled:
+            await asyncio.gather(*plugin.jobs)
+            assert plugin.process_share.await_args.args[2] is False
+        else:
+            plugin.process_share.assert_not_called()
+    finally:
+        await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope", [{"exclude": ["@set:quiet"]}, {"mode": "blacklist", "groups": ["@tag:quiet"]}]
+)
+@pytest.mark.parametrize(
+    "groups,success,expected", [(["123"], True, False), (["999"], True, True), ([], False, False)]
+)
+async def test_scope_references_use_host_envelope(scope, groups, success, expected):
+    from deep_extract.ecosystem import ChatIdentity
+
+    call = AsyncMock(return_value=api_result({"resolved": True, "groups": groups}, success=success))
+    plugin = configured_hook(Config(scope=scope), call=call)
+    assert await plugin.in_scope(ChatIdentity.from_message(inbound(""))) is expected
+
+
+@pytest.mark.asyncio
+async def test_failed_session_does_not_start_cooldown_and_later_share_continues():
+    open_session = AsyncMock(side_effect=[TimeoutError, {"stream_id": "qq-stream"}])
+    plugin = configured_hook(Config(bot={"enabled": True}), open_session=open_session)
+    try:
+        assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
+        assert await plugin.passive_extract(inbound("https://github.com/a/c")) == {"action": "abort"}
+        assert await plugin.passive_extract(inbound("https://github.com/a/d")) == {"action": "continue"}
+        assert open_session.await_count == 2
+        assert plugin.process_share.call_count == 1
+    finally:
+        await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+async def test_hook_rechecks_cooldown_after_overlapping_session_opens():
+    ready = asyncio.Event()
+
+    async def open_session(*args, **kwargs):
+        if session.await_count == 2:
+            ready.set()
+        await ready.wait()
+        return {"stream_id": "qq-stream"}
+
+    session = AsyncMock(side_effect=open_session)
+    plugin = configured_hook(Config(bot={"enabled": True}), open_session=session)
+    try:
+        decisions = await asyncio.gather(
+            plugin.passive_extract(inbound("https://github.com/a/b")),
+            plugin.passive_extract(inbound("https://github.com/a/c")),
+        )
+        assert sorted(decision["action"] for decision in decisions) == ["abort", "continue"]
+        assert plugin.process_share.call_count == 1
+    finally:
+        await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+async def test_full_queue_and_known_duplicates_preserve_inbound_message():
+    plugin = configured_hook(Config(bot={"enabled": True}, limits={"max_parallel": 1}))
+    available = asyncio.Event()
+    plugin.jobs.update(asyncio.create_task(available.wait()) for _ in range(2))
+    message = inbound("https://github.com/a/b")
+    try:
+        assert await plugin.passive_extract(message) == {"action": "continue"}
+        plugin.ctx.chat.open_session.assert_not_awaited()
+        available.set()
+        await asyncio.gather(*plugin.jobs)
+        plugin.router.duplicate("qq-stream", detect_links(message["processed_plain_text"])[0].doc_id)
+        assert await plugin.passive_extract(message) == {"action": "continue"}
+        plugin.process_share.assert_not_called()
+    finally:
+        await plugin.on_unload()
 
 
 @pytest.mark.asyncio

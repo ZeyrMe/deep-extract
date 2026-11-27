@@ -79,9 +79,12 @@ class BotMixin:
         if text.lstrip().startswith(("/", "！", "!")):
             return CONTINUE
         targets = self.service.matches(text)[: self.config.limits.max_links]
+        capacity = self.config.limits.max_parallel * 2
         if (
             not targets
             or (not only_share and not self.config.insights_enabled)
+            or len(self.jobs) >= capacity
+            or self.router.cooling(chat.stream_id)
             or not await self.in_scope(chat)
         ):
             return CONTINUE
@@ -95,8 +98,6 @@ class BotMixin:
             )
             if isinstance(observed, dict) and observed.get("value") is True:
                 output = False
-        if len(self.jobs) >= self.config.limits.max_parallel * 2 or self.router.cooling(chat.stream_id):
-            return ABORT if output else CONTINUE
         if output:
             try:
                 async with asyncio.timeout(2):
@@ -108,30 +109,38 @@ class BotMixin:
                 output = False
         if not output and not self.config.insights_enabled:
             return CONTINUE
+        targets = [target for target in targets if not self.router.seen(chat.stream_id, target.doc_id)]
+        if not targets or len(self.jobs) >= capacity or self.router.cooling(chat.stream_id):
+            return CONTINUE
         task = asyncio.create_task(self.process_share(targets, chat, output, message.get("timestamp")))
         self.jobs.add(task)
         task.add_done_callback(self.jobs.discard)
+        self.router.record_session(chat.stream_id)
         return ABORT if output else CONTINUE
 
     async def process_share(self, targets, chat, output, timestamp):
         canonical = set()
+        skipped = 0
         for target in targets:
             try:
                 resolved = await self.service.resolve(target)
                 if resolved.doc_id in canonical or self.router.duplicate(chat.stream_id, resolved.doc_id):
+                    skipped += 1
                     continue
                 canonical.add(resolved.doc_id)
                 doc = await self.service.get(resolved, resolved=True)
                 await self.ingest_shared(doc, chat, timestamp)
                 if output:
                     await self.send_doc(doc, chat.stream_id)
-            except (SourceError, OSError, TimeoutError):
+            except Exception as exc:
+                if not isinstance(exc, (SourceError, OSError, TimeoutError)):
+                    self.ctx.logger.warning("静默深读任务失败 (%s)", type(exc).__name__)
                 if output:
                     await self.try_send(
                         self.ctx.send.text, f"暂时无法提取，原链接\n{public_url(target.url)}", chat.stream_id
                     )
-            except Exception as exc:
-                self.ctx.logger.warning("静默深读任务失败 (%s)", type(exc).__name__)
+        if output and skipped == len(targets):
+            await self.try_send(self.ctx.send.text, "这条链接近期已解析。", chat.stream_id)
 
     async def try_send(self, operation, *args, **kwargs):
         try:

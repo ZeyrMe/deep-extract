@@ -33,27 +33,29 @@ class RequestRouter:
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._source_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
+    def seen(self, scope: str, doc_id: str) -> bool:
+        previous = self._seen.get((scope, doc_id), -float("inf"))
+        return time.monotonic() - previous < self.group_dedupe_seconds
+
     def duplicate(self, scope: str, doc_id: str) -> bool:
-        now = time.monotonic()
         key = (scope, doc_id)
-        previous = self._seen.get(key, -float("inf"))
-        if now - previous < self.group_dedupe_seconds:
+        if self.seen(scope, doc_id):
             return True
-        self._seen[key] = now
+        self._seen[key] = time.monotonic()
         self._seen.move_to_end(key)
         while len(self._seen) > 4096:
             self._seen.popitem(last=False)
         return False
 
     def cooling(self, session: str) -> bool:
-        now = time.monotonic()
-        if now - self._sessions.get(session, -float("inf")) < self.cooldown_seconds:
-            return True
-        self._sessions[session] = now
+        previous = self._sessions.get(session, -float("inf"))
+        return time.monotonic() - previous < self.cooldown_seconds
+
+    def record_session(self, session: str) -> None:
+        self._sessions[session] = time.monotonic()
         self._sessions.move_to_end(session)
         while len(self._sessions) > 2048:
             self._sessions.popitem(last=False)
-        return False
 
     async def run[Result](self, source: str, operation: Callable[[], Awaitable[Result]]) -> Result:
         async with self._source_locks[source]:
