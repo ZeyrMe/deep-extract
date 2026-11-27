@@ -173,6 +173,62 @@ def test_pagination_preserves_inline_image():
     assert pages[1] == [illustration]
 
 
+@pytest.mark.parametrize("boundary", ["\n", "。", ". ", " ", ""])
+def test_pagination_prefers_natural_breaks_and_preserves_text(boundary):
+    first = "字" * 610 + boundary
+    text = first + "longword" * 10
+    pages, truncated = paginate([CardBlock(text=text)], 3, budget=820)
+    assert not truncated
+    assert len(pages) == 2
+    assert "".join(block.text for page in pages for block in page) == text
+    expected = first.rstrip() if boundary == ". " else first
+    assert pages[0][0].text == (expected if boundary else text[:650])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "layout,direct,forwarded",
+    [
+        ("card_direct_attachments_forward", [b"one"], [b"two", b"three"]),
+        ("all_direct", [b"one", b"two", b"three"], []),
+        ("all_forward", [], [b"one", b"two", b"three"]),
+    ],
+)
+async def test_bot_card_layout(monkeypatch, layout, direct, forwarded):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config(bot={"layout": layout})
+    image = AsyncMock(return_value=True)
+    forward = AsyncMock(return_value=True)
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=image, forward=forward))
+    monkeypatch.setattr("deep_extract.bot.render_cards", AsyncMock(return_value=[b"one", b"two", b"three"]))
+    url = "https://github.com/a/b"
+    await plugin.send_doc(NormalizedDoc("doc", "github", url, url, text="正文"), "stream")
+    assert [base64.b64decode(call.args[0]) for call in image.await_args_list] == direct
+    if forwarded:
+        forward.assert_awaited_once()
+        nodes = forward.await_args.args[0]
+        assert [base64.b64decode(node["segments"][0]["content"]) for node in nodes] == forwarded
+        assert forward.await_args.kwargs["storage_message"] is False
+        assert forward.await_args.kwargs["sync_to_maisaka_history"] is False
+    else:
+        forward.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_github_repository_card_keeps_description_and_skips_full_readme(monkeypatch):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config()
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
+    render = AsyncMock(return_value=[b"summary card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+    monkeypatch.setattr("deep_extract.bot.summarize", AsyncMock(return_value="概括 README 内容"))
+    url = "https://github.com/a/b"
+    doc = NormalizedDoc("doc", "github", url, url, text="文" * 1100, metadata={"description": "仓库简介"})
+    await plugin.send_doc(doc, "stream")
+    render.assert_awaited_once()
+    assert render.await_args.args[2][0].text == "仓库简介\n\n概括 README 内容"
+
+
 @pytest.mark.asyncio
 async def test_render_uses_sdk_viewport_and_no_network(tmp_path):
     stream = io.BytesIO()

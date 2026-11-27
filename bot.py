@@ -4,6 +4,7 @@ import asyncio
 import base64
 import re
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from maibot_sdk import HookHandler
 from maibot_sdk.types import HookOrder
@@ -167,6 +168,10 @@ class BotMixin:
     async def send_doc(self, doc, stream_id):
         bot = self.config.bot
         text, translation, long = await self.card_content(doc)
+        repository_home = doc.platform == "github" and len(urlsplit(doc.url).path.strip("/").split("/")) == 2
+        description = doc.metadata.get("description") if repository_home else None
+        if long and description and not text.startswith(description):
+            text = f"{description}\n\n{text}"
         inline = (
             {block.url for block in doc.blocks if block.kind == "image"}
             if not doc.metadata.get("social")
@@ -207,7 +212,7 @@ class BotMixin:
         primary = await render_cards(self, doc, main, title, bot.max_pages)
         originals = (
             await render_cards(self, doc, body, "完整正文", bot.max_pages)
-            if long and bot.forward_full_text
+            if long and bot.forward_full_text and not repository_home
             else []
         )
         assets = [
@@ -226,7 +231,8 @@ class BotMixin:
             if not await self.try_send(self.ctx.send.hybrid, segments, stream_id):
                 await self.try_send(self.ctx.send.text, caption, stream_id)
         elif bot.layout != "all_forward":
-            for index, page in enumerate(primary):
+            direct = primary if bot.layout == "all_direct" else primary[:1]
+            for index, page in enumerate(direct):
                 if not await self.try_send(self.ctx.send.image, encoded(page), stream_id):
                     if index == 0:
                         await self.try_send(self.ctx.send.text, caption, stream_id)
@@ -235,7 +241,7 @@ class BotMixin:
             for raw in assets:
                 await self.try_send(self.ctx.send.image, encoded(raw), stream_id)
         else:
-            forwarded = [*primary, *assets] if bot.layout == "all_forward" else assets
+            forwarded = [*(primary if bot.layout == "all_forward" else primary[1:]), *assets]
             nodes = [
                 {"nickname": "麦麦深读", "segments": [{"type": "image", "content": encoded(raw)}]}
                 for raw in forwarded

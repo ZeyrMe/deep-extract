@@ -1,3 +1,5 @@
+import base64
+import json
 from unittest.mock import AsyncMock
 
 import httpx
@@ -20,6 +22,31 @@ async def test_public_github_rejects_private_metadata():
     with pytest.raises(SourceError, match="repository_not_public"):
         await github.extract(target, network)
     assert network.fetch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_github_repository_keeps_description_and_readme_without_badges():
+    target = detect_links("https://github.com/owner/repo")[0]
+    network = AsyncMock()
+    readme = (
+        "<!-- internal\ncomment -->\n"
+        "[![build](https://img.shields.io/badge/build-green)](https://example.org/build)\n"
+        "![license](https://shields.io/badge/license-MIT)\n"
+        "# Project\n\nPublic documentation.\n![diagram](docs/diagram.png)"
+    )
+    responses = [
+        {"private": False, "description": "Project description"},
+        {"content": base64.b64encode(readme.encode()).decode()},
+    ]
+    network.fetch.side_effect = [
+        Payload(target.url, json.dumps(row).encode(), "application/json") for row in responses
+    ]
+    result = await github.extract(target, network)
+    assert result.metadata["description"] == "Project description"
+    assert (
+        result.text
+        == "Project description\n\n# Project\n\nPublic documentation.\n![diagram](docs/diagram.png)"
+    )
 
 
 def test_plugin_decorators_load():

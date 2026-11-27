@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+
+CHUNK_CHARS = 650
+BOUNDARIES = (re.compile(r"\n+"), re.compile(r"[。！？；]+|[.!?;](?=\s)"), re.compile(r"\s+"))
 
 
 @dataclass(slots=True)
@@ -10,18 +14,26 @@ class CardBlock:
     height: int = 0
 
 
+def text_chunks(text):
+    start = 0
+    while len(text) - start > CHUNK_CHARS:
+        end = start + CHUNK_CHARS
+        for pattern in BOUNDARIES:
+            boundaries = list(pattern.finditer(text, start + CHUNK_CHARS // 2, end))
+            if boundaries:
+                end = boundaries[-1].end()
+                break
+        yield CardBlock(text=text[start:end])
+        start = end
+    if start < len(text):
+        yield CardBlock(text=text[start:])
+
+
 def paginate(blocks, max_pages, budget=1350):
     pages = [[]]
     height = 0
     for block in blocks:
-        chunks = (
-            [block]
-            if block.image
-            else [
-                CardBlock(text=block.text[position : position + 650])
-                for position in range(0, len(block.text), 650)
-            ]
-        )
+        chunks = [block] if block.image else text_chunks(block.text)
         for chunk in chunks:
             size = (
                 min(chunk.height, 900) + 24

@@ -10,6 +10,8 @@ from ..network import SourceError
 from .base import document
 
 PROBE = "https://api.github.com/repos/Mai-with-u/MaiBot"
+SHIELDS_BADGE = r"!\[[^\]\n]*\]\(https?://(?:img\.)?shields\.io/[^)\n]+\)"
+README_DECORATION = re.compile(rf"<!--.*?-->|\[{SHIELDS_BADGE}\]\([^\n)]*\)|{SHIELDS_BADGE}", re.S | re.I)
 
 
 async def extract(target, network, base="https://api.github.com", token="", comments=5):
@@ -55,14 +57,18 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             if len(route) > 2:
                 endpoint += "?ref=" + quote(route[1], safe="")
             data = await get(endpoint)
-            readme = base64.b64decode(data.get("content", "")).decode("utf-8", "replace")
+            decoded = base64.b64decode(data.get("content", "")).decode("utf-8", "replace")
+            readme = README_DECORATION.sub("", decoded).strip()
         except (SourceError, binascii.Error, TypeError):
             pass
+        description = (root.get("description") or "").strip()
+        if description and not route:
+            metadata["description"] = description
         return document(
             target,
             title=root.get("full_name") or f"{owner}/{repo}",
             author=owner,
-            text=readme or root.get("description") or "",
+            text="\n\n".join(filter(None, [description, readme])) if not route else readme or description,
             metadata=metadata,
         )
     if route[0] in {"issues", "pulls", "pull", "releases"} and len(route) == 1:
