@@ -57,7 +57,13 @@ async def render_cards(plugin, doc, blocks, variant, max_pages):
                 key = f"{doc.doc_id}_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
                 raw = await asyncio.to_thread(plugin.cache.read, "cards", key, "png")
                 if not raw:
-                    response = await plugin.ctx.render.html2png(html, width=760, allow_network=False)
+                    response = await plugin.ctx.render.html2png(
+                        html,
+                        viewport={"width": 760, "height": 1400},
+                        device_scale_factor=1.5,
+                        render_timeout_ms=12000,
+                        allow_network=False,
+                    )
                     raw = base64.b64decode(response["image_base64"], validate=True)
                     if not raw.startswith(b"\x89PNG\r\n\x1a\n") or len(raw) > 9_000_000:
                         return []

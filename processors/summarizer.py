@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 
 
@@ -39,4 +40,11 @@ async def summarize(plugin, doc, threshold: int, *, translate=False):
     instruction = "概括正文，保留事实、数字和结论，输出 5–8 条要点。"
     if translate:
         instruction += "直接用简体中文总结。"
-    return await transform(plugin, doc.text, instruction, fallback)
+    key = hashlib.sha256(f"{doc.doc_id}\n{instruction}\n{threshold}\n{doc.text}".encode()).hexdigest()
+    cached = await asyncio.to_thread(plugin.cache.read, "summaries", key, "txt")
+    if cached:
+        return cached.decode()
+    result = await transform(plugin, doc.text, instruction, fallback)
+    if result != fallback:
+        await asyncio.to_thread(plugin.cache.write, "summaries", key, "txt", result.encode())
+    return result

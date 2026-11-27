@@ -66,7 +66,10 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
 
     async def prune_loop(self):
         while True:
-            await asyncio.to_thread(self.cache.prune)
+            try:
+                await asyncio.to_thread(self.cache.prune)
+            except OSError:
+                self.ctx.logger.warning("深读缓存清理失败")
             await asyncio.sleep(60)
 
     async def on_unload(self):
@@ -83,7 +86,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         await self.on_load()
 
     def tool_chat(self, kwargs):
-        chat = ChatIdentity.from_message(kwargs.get("message") or kwargs)
+        chat = ChatIdentity.from_message({**kwargs, **(kwargs.get("message") or {})})
         return chat if chat.anchor else self.routes.get(chat.stream_id, chat)
 
     def public_doc(self, doc):

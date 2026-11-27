@@ -17,7 +17,7 @@ class CacheStore:
         self.ttl_seconds = max(60, ttl_seconds)
         self.max_bytes = max(1024 * 1024, max_bytes)
         self.lock = RLock()
-        for name in ("docs", "media", "cards", "grids", "aliases"):
+        for name in ("docs", "media", "cards", "grids", "aliases", "summaries"):
             (root / name).mkdir(parents=True, exist_ok=True)
 
     def _safe_doc_id(self, doc_id: str) -> str:

@@ -48,7 +48,7 @@ def share_message(message):
                     if isinstance(row.get(key), str)
                 )
     remainder = ID_RE.sub("", URL_RE.sub("", text))
-    simple_segments = (message.get("raw_message") or {}).get("components", [])
+    simple_segments = message.get("raw_message") or []
     if isinstance(simple_segments, list):
         textual = [
             str(segment.get("data") or "")
@@ -85,8 +85,6 @@ class BotMixin:
             or not await self.in_scope(chat)
         ):
             return CONTINUE
-        if len(self.jobs) >= self.config.limits.max_parallel * 2 or self.router.cooling(chat.stream_id):
-            return CONTINUE
         output = self.config.bot.enabled and only_share
         if output:
             observed = await optional_api(
@@ -97,6 +95,8 @@ class BotMixin:
             )
             if isinstance(observed, dict) and observed.get("value") is True:
                 output = False
+        if len(self.jobs) >= self.config.limits.max_parallel * 2 or self.router.cooling(chat.stream_id):
+            return ABORT if output else CONTINUE
         if output:
             try:
                 async with asyncio.timeout(2):
@@ -121,7 +121,7 @@ class BotMixin:
                 if resolved.doc_id in canonical or self.router.duplicate(chat.stream_id, resolved.doc_id):
                     continue
                 canonical.add(resolved.doc_id)
-                doc = await self.service.get(resolved)
+                doc = await self.service.get(resolved, resolved=True)
                 await self.ingest_shared(doc, chat, timestamp)
                 if output:
                     await self.send_doc(doc, chat.stream_id)
@@ -206,7 +206,7 @@ class BotMixin:
             *(
                 raw
                 for url, (raw, _) in pictures.items()
-                if url != cover and (url not in inline or (long and not originals))
+                if url != cover and (not primary or url not in inline or (long and not originals))
             ),
         ]
         caption = "\n".join(filter(None, [doc.title, doc.author, text[:900], public_url(doc.url)]))
@@ -217,8 +217,10 @@ class BotMixin:
             if not await self.try_send(self.ctx.send.hybrid, segments, stream_id):
                 await self.try_send(self.ctx.send.text, caption, stream_id)
         elif bot.layout != "all_forward":
-            for page in primary:
+            for index, page in enumerate(primary):
                 if not await self.try_send(self.ctx.send.image, encoded(page), stream_id):
+                    if index == 0:
+                        await self.try_send(self.ctx.send.text, caption, stream_id)
                     return
         if bot.layout == "all_direct":
             for raw in assets:
@@ -249,7 +251,9 @@ class BotMixin:
             raw = await self.media.video(
                 doc.platform, item.url, doc.url, bot.video_megabytes * 1024 * 1024, bot.video_seconds
             )
-            if await self.try_send(self.ctx.send.custom, "video", {"binary_base64": encoded(raw)}, stream_id):
+            if await self.try_send(
+                self.ctx.send.custom, "dict", {"type": "video", "binary_data_base64": encoded(raw)}, stream_id
+            ):
                 return
         except (SourceError, OSError, TimeoutError):
             pass

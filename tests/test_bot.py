@@ -1,13 +1,19 @@
+import base64
+import io
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links
 from deep_extract.models import NormalizedDoc
 from deep_extract.plugin import Plugin
 from deep_extract.renderer.paginator import CardBlock, paginate
+from deep_extract.renderer.render import render_cards
 from deep_extract.router import RequestRouter
+from maibot_sdk.capabilities.render import RenderCapability
+from PIL import Image
 
 
 def inbound(text):
@@ -65,3 +71,20 @@ def test_pagination_preserves_inline_image():
     pages, truncated = paginate([CardBlock(text="文" * 320), illustration], 3, budget=1000)
     assert not truncated
     assert pages[1] == [illustration]
+
+
+@pytest.mark.asyncio
+async def test_render_uses_sdk_viewport_and_no_network(tmp_path):
+    stream = io.BytesIO()
+    Image.new("RGB", (100, 100)).save(stream, format="PNG")
+    image = stream.getvalue()
+    call = AsyncMock(return_value={"image_base64": base64.b64encode(image).decode()})
+    ctx = SimpleNamespace(call_host_method=call, _normalize_capability_result=lambda name, value: value)
+    plugin = SimpleNamespace(ctx=SimpleNamespace(render=RenderCapability(ctx)), cache=CacheStore(tmp_path))
+    doc = NormalizedDoc("doc", "github", "https://github.com/a/b", "https://github.com/a/b", title="<script>")
+    pages = await render_cards(plugin, doc, [CardBlock(text="<正文>")], "深读", 1)
+    assert pages == [image]
+    kwargs = call.await_args.kwargs["payload"]["args"]
+    assert kwargs["viewport"] == {"width": 760, "height": 1400}
+    assert kwargs["allow_network"] is False
+    assert "&lt;script&gt;" in kwargs["html"]
