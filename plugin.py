@@ -7,6 +7,7 @@ import re
 from maibot_sdk import API, MaiBotPlugin, Tool
 from maibot_sdk.config_widgets import ConfigWidget, ConfigWidgetState
 
+from .bot import BotMixin
 from .cache_store import CacheStore
 from .config_models import Config
 from .ecosystem import ChatIdentity, EcosystemMixin
@@ -28,7 +29,7 @@ def envelope(data=None, error=""):
     }
 
 
-class Plugin(EcosystemMixin, MaiBotPlugin):
+class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
     config_model = Config
     config_widgets = [
         ConfigWidget(id="status", kind="status", label="麦麦深读状态"),
