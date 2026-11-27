@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-URL = re.compile(r"https?://\S+|@[\w.-]+|```.*?```", re.S)
+URL = re.compile(r"https?://\S+|[@#][\w.-]+|```.*?```|`[^`]+`", re.S)
 
 
 def language(text: str) -> str:
@@ -19,10 +19,11 @@ def language(text: str) -> str:
         return "ko"
     if counts["ja"] >= 2:
         return "ja"
-    if counts["zh"] >= max(2, counts["latin"] // 2):
+    letters = sum(character.isalpha() for character in clean)
+    if counts["zh"] and counts["zh"] >= 0.3 * letters:
         return "zh"
-    if counts["latin"] >= 3:
-        return "en"
+    if letters >= 3:
+        return "foreign"
     return "unknown"
 
 

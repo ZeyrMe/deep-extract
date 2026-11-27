@@ -26,7 +26,20 @@ async def xiaoheihe(target, network):
     query = parse_qs(urlsplit(target.url).query)
     link_id = (query.get("link_id") or [""])[0]
     if not link_id:
-        raise SourceError("missing_link_id")
+        parts = urlsplit(target.url)
+        suffix = parts.path.rsplit("/", 1)[-1]
+        if suffix.isascii() and suffix.isdigit() and "/link/" in parts.path:
+            link_id = suffix
+        else:
+            return await extract(target, network, selectors="article, .post-detail, main")
+    share_url = "https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?" + urlencode({"link_id": link_id})
+    try:
+        response = await network.fetch("xiaoheihe", share_url, allowed=lambda value: value == host)
+        page = article(target, response, selectors="article, .post-detail, main")
+        if not page.metadata.get("partial"):
+            return page
+    except (SourceError, OSError, TimeoutError):
+        page = None
     endpoint = "https://api.xiaoheihe.cn/bbs/app/api/share/data/?" + urlencode(
         {
             "os_type": "web",
@@ -42,11 +55,18 @@ async def xiaoheihe(target, network):
             "link_id": link_id,
         }
     )
-    row = (await network.fetch("xiaoheihe", endpoint, allowed=lambda value: value == host)).json()
+    try:
+        row = (await network.fetch("xiaoheihe", endpoint, allowed=lambda value: value == host)).json()
+    except (SourceError, OSError, TimeoutError):
+        if page:
+            return page
+        raise
     link = (row.get("result") or row).get("link") or {}
     content = link.get("content") or []
     text = "\n\n".join(item.get("text", "") for item in content if isinstance(item, dict))
     if not text:
+        if page:
+            return page
         raise SourceError("content_unavailable")
     from ..models import MediaItem
 

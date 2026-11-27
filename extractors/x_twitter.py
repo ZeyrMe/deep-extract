@@ -36,6 +36,7 @@ def tweet_fields(row, depth=0):
     timestamp = row.get("created_timestamp") or row.get("date_epoch")
     translated = row.get("translation") or {}
     metadata = {key: row[key] for key in ("likes", "replies", "retweets", "views", "lang") if key in row}
+    metadata["social"] = True
     if isinstance(translated, dict) and translated.get("text"):
         metadata["translation_zh"] = translated["text"]
     if duration:

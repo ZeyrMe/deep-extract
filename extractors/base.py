@@ -79,6 +79,17 @@ def article(
     author_selectors="[rel=author], .author",
     og=True,
 ):
+    sample = response.body[:40000].lower()
+    if any(
+        marker in sample
+        for marker in (
+            b"cdn-cgi/challenge-platform",
+            b"cf-chl-",
+            b"<title>just a moment",
+            b"<title>access denied",
+        )
+    ):
+        raise SourceError("verification_required")
     soup = soup_for(response.body)
 
     def meta(*names):
@@ -99,6 +110,10 @@ def article(
     root = soup.select_one(selectors)
     if target.floor_target:
         root = soup.find(id=target.floor_target)
+        if root is None and target.floor_target.startswith(("comment-", "post-")):
+            number = target.floor_target.rsplit("-", 1)[-1]
+            if number.isascii() and number.isdigit():
+                root = soup.find(attrs={"data-comment-id": number}) or soup.find(attrs={"data-pid": number})
         if root is None:
             raise SourceError("floor_unavailable")
     blocks, media = blocks_for(root, response.url)

@@ -61,23 +61,20 @@ class Sources(PluginConfigBase):
         ]
     )
     bilibili_sources: list[Literal["official", "vxbilibili", "external"]] = Field(
-        default_factory=lambda: ["official", "vxbilibili"]
+        default_factory=lambda: ["official", "vxbilibili", "external"]
     )
     github_sources: list[str] = Field(default_factory=lambda: ["https://api.github.com"])
     coolapk_sources: list[Literal["coolapk1s", "external", "official"]] = Field(
         default_factory=lambda: ["coolapk1s", "external", "official"]
     )
     twitter_sources: list[Literal["fxtwitter", "vxtwitter", "external"]] = Field(
-        default_factory=lambda: ["fxtwitter", "vxtwitter"]
+        default_factory=lambda: ["fxtwitter", "vxtwitter", "external"]
     )
     zhihu_sources: list[Literal["official", "fxzhihu", "external"]] = Field(
         default_factory=lambda: ["official", "fxzhihu", "external"]
     )
     github_token_env: str = Field(
         "", description="可选 GitHub 公共内容配额令牌的环境变量名。私有仓库始终排除"
-    )
-    cookie_envs: dict[str, str] = Field(
-        default_factory=dict, description="平台到 Cookie 环境变量名的映射。Cookie 提取结果限定当前会话"
     )
     external_url: str = Field("", description="可选的受信解析侧车端点，仅由管理员配置")
     external_token_env: str = ""

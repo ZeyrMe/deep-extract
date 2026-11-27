@@ -7,6 +7,18 @@ from dataclasses import dataclass
 from typing import Literal
 
 from maibot_sdk import Field, PluginConfigBase
+from pydantic import field_validator
+
+
+def anchor(value, kind):
+    fields = value.strip().split(":")
+    if len(fields) == 1:
+        fields = ["qq", kind, fields[0]]
+    elif len(fields) == 2:
+        fields = ["qq", *fields]
+    if len(fields) != 3 or fields[1] not in {"group", "private", "user"} or not all(fields):
+        raise ValueError("请填写群号、账号或 平台:类型:标识")
+    return tuple(fields)
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,9 +38,9 @@ class ChatIdentity:
         user = info.get("user_info") or {}
         group = info.get("group_info") or {}
         return cls(
-            str(message.get("platform") or chat.get("platform") or info.get("platform") or ""),
-            str(group.get("group_id") or chat.get("group_id") or ""),
-            str(user.get("user_id") or chat.get("user_id") or ""),
+            str(message.get("platform") or chat.get("platform") or info.get("platform") or "qq"),
+            str(group.get("group_id") or chat.get("group_id") or message.get("group_id") or ""),
+            str(user.get("user_id") or chat.get("user_id") or message.get("user_id") or ""),
             str(user.get("user_cardname") or user.get("user_nickname") or ""),
             str(message.get("session_id") or message.get("stream_id") or chat.get("session_id") or ""),
             str(message.get("account_id") or ""),
@@ -51,7 +63,19 @@ class ScopeConfig(PluginConfigBase):
     users: list[str] = Field(default_factory=list)
     exclude: list[str] = Field(default_factory=list)
     allow_private: bool = True
-    api_timeout_seconds: float = Field(1.5, ge=0.2, le=5)
+    api_timeout_seconds: float = Field(0.4, ge=0.1, le=2)
+
+    @field_validator("groups", "privates", "users", "exclude")
+    @classmethod
+    def valid_targets(cls, values, info):
+        kind = {"groups": "group", "privates": "private", "users": "user", "exclude": "group"}[
+            info.field_name
+        ]
+        for value in values:
+            if value.startswith(("@set:", "@tag:")) and value.split(":", 1)[1].strip():
+                continue
+            anchor(value, kind)
+        return list(dict.fromkeys(values))
 
 
 async def optional_api(ctx, name, **kwargs):
@@ -90,28 +114,41 @@ class EcosystemMixin:
     async def in_scope(self, chat):
         scope = self.config.scope
         if not chat.anchor:
-            return scope.mode == "all" and not scope.exclude
-        if not chat.group_id and not scope.allow_private:
+            return scope.mode == "all" and scope.allow_private and not scope.exclude
+        candidates = {tuple(chat.anchor.split(":", 2))}
+        if chat.user_id:
+            candidates.add((chat.platform, "user", chat.user_id))
+        included, excluded = set(), set()
+        refs = []
+        for values, kind, destination in (
+            (scope.exclude, "group", excluded),
+            (scope.groups, "group", included),
+            (scope.privates, "private", included),
+            (scope.users, "user", included),
+        ):
+            for value in values:
+                if value.startswith("@"):
+                    refs.append((value, destination))
+                else:
+                    destination.add(anchor(value, kind))
+        if candidates & excluded:
             return False
-        key = chat.group_id or chat.user_id
-        alternatives = {key, chat.anchor, f"{chat.platform}:{'group' if chat.group_id else 'private'}:{key}"}
-        allowed = scope.groups if chat.group_id else scope.privates
-        allowed = [*allowed, *scope.users]
-        if alternatives.intersection(scope.exclude):
+        try:
+            async with asyncio.timeout(scope.api_timeout_seconds):
+                for ref, destination in refs:
+                    data = await self.reference(ref)
+                    if not isinstance(data, dict) or data.get("resolved") is not True:
+                        if destination is excluded or scope.mode == "blacklist":
+                            return False
+                        continue
+                    for field, kind in (("groups", "group"), ("privates", "private"), ("users", "user")):
+                        destination.update(anchor(member, kind) for member in data.get(field, []))
+        except (TimeoutError, ValueError, TypeError):
+            if any(destination is excluded for _, destination in refs) or scope.mode == "blacklist":
+                return False
+        hit = bool(candidates & included)
+        if candidates & excluded or (scope.mode == "blacklist" and hit):
             return False
-        allow = bool(alternatives.intersection(allowed))
-        for ref in [*scope.groups, *scope.privates, *scope.users, *scope.exclude]:
-            if not ref.startswith("@"):
-                continue
-            data = await self.reference(ref)
-            if not isinstance(data, dict) or data.get("resolved") is not True:
-                if ref in scope.exclude:
-                    return False
-                continue
-            members = (data.get("groups") or []) if chat.group_id else (data.get("privates") or [])
-            members = [*members, *(data.get("users") or [])]
-            if alternatives.intersection(str(member) for member in members):
-                if ref in scope.exclude:
-                    return False
-                allow = True
-        return scope.mode != "whitelist" or allow
+        if not chat.group_id and not scope.allow_private and not hit:
+            return False
+        return scope.mode != "whitelist" or hit

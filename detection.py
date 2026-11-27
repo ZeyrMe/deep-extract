@@ -8,6 +8,27 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 URL_RE = re.compile(r"https?://[^\s<>\[\]）)】。，！？；、]+", re.I)
 ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:(?i:BV)[0-9A-Za-z]{10}|(?i:av|cv)[0-9]{1,19})(?![A-Za-z0-9_])")
 BV_ALPHABET = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
+WEIBO_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+
+def weibo_mid(url):
+    parts = urlsplit(url)
+    path = parts.path.strip("/").split("/")
+    if len(path) != 2:
+        return ""
+    owner, value = path
+    if owner in {"status", "detail"} and re.fullmatch(r"[0-9]{1,22}", value):
+        return value
+    if not owner.isascii() or not owner.isdigit() or not re.fullmatch(r"[A-Za-z0-9]{1,16}", value):
+        return ""
+    groups = []
+    while value:
+        chunk, value = value[-4:], value[:-4]
+        number = 0
+        for character in chunk:
+            number = number * 62 + WEIBO_ALPHABET.index(character)
+        groups.append(str(number).zfill(7) if value else str(number))
+    return "".join(reversed(groups))
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,7 +67,7 @@ def domain(host: str, suffix: str) -> bool:
 
 
 def video_aid(token: str) -> int | None:
-    if token[:2].lower() == "av" and token[2:].isascii() and token[2:].isdigit():
+    if re.fullmatch(r"(?i:av)[0-9]{1,19}", token):
         return int(token[2:]) or None
     if not re.fullmatch(r"BV1[0-9A-Za-z]{9}", token):
         return None
@@ -63,7 +84,7 @@ def video_aid(token: str) -> int | None:
 
 def identify_platform(url: str) -> str:
     host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
-    if host in {"bilibili.com", "m.bilibili.com", "t.bilibili.com", "b23.tv"}:
+    if host in {"bilibili.com", "m.bilibili.com", "t.bilibili.com", "b23.tv", "vxbilibili.com"}:
         return "bilibili"
     if host == "github.com":
         return "github"
@@ -73,13 +94,13 @@ def identify_platform(url: str) -> str:
         return "xiaoheihe"
     if domain(host, "xiaohongshu.com") or domain(host, "xhslink.com"):
         return "xiaohongshu"
-    if host in {"weibo.com", "m.weibo.cn", "t.cn"}:
+    if host in {"weibo.com", "m.weibo.cn", "weibo.cn", "t.cn"}:
         return "weibo"
     if domain(host, "douyin.com") or domain(host, "iesdouyin.com"):
         return "douyin"
     if host == "mp.weixin.qq.com":
         return "wechat"
-    if domain(host, "zhihu.com") or host == "fxzhihu.com":
+    if domain(host, "zhihu.com") or domain(host, "fxzhihu.com"):
         return "zhihu"
     if host in {"x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com"}:
         return "x_twitter"
@@ -115,6 +136,11 @@ def detect_links(text: str, *, allow_cv: bool = True) -> list[LinkTarget]:
             else ""
         )
         platform = identify_platform(canonical)
+        if not floor and platform in {"forum", "zhihu"}:
+            query = dict(parse_qsl(parts.query))
+            comment = query.get("comment_id") or query.get("pid")
+            if comment and comment.isascii() and comment.isdigit():
+                floor = ("comment-" if "comment_id" in query else "pid") + comment
         identity = canonical
         if platform == "bilibili" and parts.path.startswith("/video/"):
             aid = video_aid(parts.path.split("/")[2])
@@ -122,6 +148,12 @@ def detect_links(text: str, *, allow_cv: bool = True) -> list[LinkTarget]:
                 identity = f"video:{aid}"
         elif platform == "github":
             identity = parts.path.lower() + (f"#{floor}" if floor else "")
+        elif platform == "weibo" and (mid := weibo_mid(canonical)):
+            identity = f"status:{mid}"
+        elif platform == "x_twitter" and (status := re.search(r"/status/([0-9]+)(?:/|$)", parts.path)):
+            identity = f"status:{status[1]}"
+        elif platform == "coolapk" and parts.path.startswith("/feed/"):
+            identity = parts.path
         if identity in seen:
             continue
         seen.add(identity)

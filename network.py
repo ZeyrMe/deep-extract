@@ -129,6 +129,11 @@ SENSITIVE_QUERY = {
 def public_url(url: str) -> str:
     from urllib.parse import parse_qsl, urlencode, urlunsplit
 
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+            return ""
+    except (TypeError, ValueError):
+        return ""
     query = [(key, value) for key, value in parse_qsl(parts.query) if key.lower() not in SENSITIVE_QUERY]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
