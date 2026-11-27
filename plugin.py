@@ -11,13 +11,70 @@ from maibot_sdk.config_widgets import ConfigWidget, ConfigWidgetState
 from .bot import BotMixin
 from .cache_store import CacheStore
 from .config_models import Config
-from .ecosystem import ChatIdentity, EcosystemMixin
+from .ecosystem import EcosystemMixin
 from .media import MediaStore
 from .network import Network, SourceError, public_url
 from .processors.summarizer import outline, summarize
 from .processors.vision_grid import inspect
 from .router import RequestRouter
 from .service import ExtractionService
+
+ERROR_LABELS = {
+    "plugin_disabled": "麦麦深读已停用，请先在插件设置里启用。",
+    "unsupported_link": "暂不支持这个链接或编号格式。",
+    "platform_disabled": "该链接所属平台当前未启用。",
+    "repository_not_public": "这个 GitHub 仓库不是公开仓库，已按安全策略跳过。",
+    "floor_unavailable": "没能定位到这条链接指定的楼层或评论。",
+    "shortlink_unresolved": "短链接没能成功解析到真实页面，请稍后再试或发完整链接。",
+    "content_unavailable": "目标页面暂时无法读取或受到访问限制，可稍后再试。",
+    "source_unavailable": "数据源暂时连接不上，请检查网络、代理或稍后重试。",
+    "source_circuit_open": "该数据源刚连续失败几次，正在短暂冷却中。",
+    "address_denied": "目标地址不是合法公网地址，已拒绝访问。",
+    "url_denied": "目标链接协议、端口或跳转范围不受支持，已拦截。",
+    "redirect_denied": "跳转次数或跳转方式受限，已停止跟踪。",
+    "redirect_downgrade": "链接试图从 HTTPS 降级到明文 HTTP，已拦截。",
+    "response_too_large": "目标页面体积超出读取上限。",
+    "invalid_json": "目标接口返回的数据格式无法识别。",
+    "upstream_403": "目标站点暂时拒绝访问（403），可能触发了反爬验证或需要登录态。",
+    "upstream_404": "没有找到对应的页面或内容（404），可能已被删除或私密。",
+    "upstream_429": "请求太快被目标站点限流（429），请稍后再试。",
+    "upstream_network": "网络请求连接失败，请检查容器网络或代理设置。",
+}
+
+PLATFORM_LABELS = {
+    "github": "GitHub",
+    "bilibili": "B站",
+    "x_twitter": "X",
+    "coolapk": "酷安",
+    "zhihu": "知乎",
+    "wechat": "微信公众号",
+    "xiaoheihe": "小黑盒",
+    "xiaohongshu": "小红书",
+    "weibo": "微博",
+    "douyin": "抖音",
+    "nga": "NGA",
+    "tieba": "贴吧",
+    "douban": "豆瓣",
+}
+
+SOURCE_LABELS = {
+    "official": "官方",
+    "vxbilibili": "VxBilibili",
+    "fxtwitter": "FxTwitter",
+    "vxtwitter": "VxTwitter",
+    "coolapk1s": "Coolapk1s",
+    "fxzhihu": "FxZhihu",
+    "external": "外部侧车",
+}
+
+
+def friendly_error(code: str) -> str:
+    text = str(code or "").strip()
+    if text in ERROR_LABELS:
+        return ERROR_LABELS[text]
+    if text.startswith("upstream_"):
+        return f"目标站点返回异常状态（{text.removeprefix('upstream_')}），暂时无法获取。"
+    return text or "内容暂时无法读取。"
 
 
 def envelope(data=None, error=""):
@@ -32,23 +89,23 @@ def envelope(data=None, error=""):
 
 class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
     config_model = Config
-    config_widgets = [
-        ConfigWidget(id="status", kind="status", label="麦麦深读状态"),
-        ConfigWidget(id="clear_cache", kind="action", label="一键清空磁盘缓存"),
-        ConfigWidget(id="check_sources", kind="action", label="一键源连通检查"),
+    config_widgets = EcosystemMixin.config_widgets + [
+        ConfigWidget(id="clear_cache", kind="action", label="清空深读磁盘缓存"),
+        ConfigWidget(id="check_sources", kind="action", label="一键平台源连通检查"),
     ]
 
     def __init__(self):
         super().__init__()
-        self.init_scope()
         self.service = None
         self.maintenance = None
         self.check_job = None
         self.jobs = set()
         self.health = {}
+        self.cache_summary = {"files": 0, "bytes": 0}
 
     async def on_load(self):
         limits = self.config.limits
+        net = self.config.network
         self.cache = CacheStore(
             self.ctx.paths.runtime_dir / "cache",
             limits.cache_minutes * 60,
@@ -60,8 +117,20 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
             interval_seconds=limits.interval_seconds,
             circuit_seconds=limits.circuit_seconds,
         )
-        self.network = Network(self.router, timeout=limits.timeout_seconds)
-        self.service = ExtractionService(self.config.sources, limits, self.router, self.network, self.cache)
+        self.network = Network(
+            self.router,
+            timeout=limits.timeout_seconds,
+            proxy_mode=net.proxy_mode,
+            proxy_url=net.proxy_url,
+        )
+        self.service = ExtractionService(
+            self.config.sources,
+            limits,
+            self.router,
+            self.network,
+            self.cache,
+            kinds=self.config.kinds,
+        )
         self.media = MediaStore(self.network, self.cache)
         self.maintenance = asyncio.create_task(self.prune_loop())
 
@@ -83,12 +152,12 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
     async def on_config_update(self, scope, config_data, version):
         if self.service:
             await self.on_unload()
-        self.references.clear()
+        self.scope_gate.cache.clear()
+        self.scope_gate.warned.clear()
         await self.on_load()
 
-    def tool_chat(self, kwargs):
-        chat = ChatIdentity.from_message({**kwargs, **(kwargs.get("message") or {})})
-        return chat if chat.anchor else self.routes.get(chat.stream_id, chat)
+    def scope_payload(self, kwargs):
+        return {**kwargs, **(kwargs.get("message") or {})}
 
     def public_doc(self, doc, *, include_blocks=False):
         value = doc.to_dict()
@@ -122,13 +191,14 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         visibility="visible",
     )
     async def tool_extract(self, url_or_id, **kwargs):
-        chat = self.tool_chat(kwargs)
-        if not await self.in_scope(chat):
+        if not await self.in_scope(self.scope_payload(kwargs)):
             return envelope(error="当前会话不在插件生效范围")
         try:
             doc = await self.load_doc(url_or_id)
         except (SourceError, OSError, TimeoutError) as exc:
-            return envelope(error=str(exc) if isinstance(exc, SourceError) else "source_unavailable")
+            return envelope(
+                error=friendly_error(str(exc) if isinstance(exc, SourceError) else "source_unavailable")
+            )
         model = self.config.model
         data = self.public_doc(doc)
         count = len(doc.text)
@@ -158,7 +228,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         visibility="visible",
     )
     async def tool_inspect(self, doc_id, page=0, keyword="", image_mode="none", image_indices=None, **kwargs):
-        if not self.config.enabled or not self.service or not await self.in_scope(self.tool_chat(kwargs)):
+        if not self.config.enabled or not self.service or not await self.in_scope(self.scope_payload(kwargs)):
             return envelope(error="当前会话不在插件生效范围")
         doc = await asyncio.to_thread(self.cache.get_doc, str(doc_id))
         if not doc:
@@ -192,22 +262,42 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         try:
             return envelope(self.public_doc(await self.load_doc(url), include_blocks=True))
         except (SourceError, OSError, TimeoutError) as exc:
-            return envelope(error=str(exc) if isinstance(exc, SourceError) else "source_unavailable")
+            return envelope(
+                error=friendly_error(str(exc) if isinstance(exc, SourceError) else "source_unavailable")
+            )
+
+    def console_text(self):
+        stats = self.cache_summary
+        health = "、".join(f"{key}：{value}" for key, value in self.health.items()) or "尚未检查"
+        card_state = "开启" if self.config.bot.enabled else "关闭"
+        return (
+            f"群聊卡片：{card_state}｜代理模式：{self.config.network.proxy_mode}\n"
+            f"本地缓存：{stats['files']} 项（{stats['bytes'] // 1024} KB）\n"
+            f"源连通性：{health}"
+        )
 
     async def get_config_widget_state(self):
-        stats = await asyncio.to_thread(self.cache.stats) if self.service else {"files": 0, "bytes": 0}
-        health = "、".join(f"{key} {value}" for key, value in self.health.items()) or "尚未检查"
+        running = self.service is not None
+        checking = self.check_job is not None and not self.check_job.done()
+        self.cache_summary = (
+            await asyncio.to_thread(self.cache.stats) if running else {"files": 0, "bytes": 0}
+        )
         return {
-            "status": ConfigWidgetState(
-                text=f"缓存 {stats['files']} 项 · {stats['bytes'] // 1024} KB\n源连通 {health}"
-            )
+            **await super().get_config_widget_state(),
+            "clear_cache": ConfigWidgetState(disabled=not running),
+            "check_sources": ConfigWidgetState(disabled=not running or checking),
         }
 
     async def on_config_widget_action(self, action_id):
-        if action_id == "clear_cache" and self.service:
-            await asyncio.to_thread(self.cache.clear)
-        elif action_id == "check_sources" and self.service and (not self.check_job or self.check_job.done()):
-            self.check_job = asyncio.create_task(self.check_sources())
+        if action_id == "clear_cache":
+            if self.service:
+                await asyncio.to_thread(self.cache.clear)
+            return
+        if action_id == "check_sources":
+            if self.service and (not self.check_job or self.check_job.done()):
+                self.check_job = asyncio.create_task(self.check_sources())
+            return
+        await super().on_config_widget_action(action_id)
 
     async def check_sources(self):
         configured = self.config.sources
@@ -249,10 +339,14 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
 
         async def check(platform, name, url):
             async with slots:
-                label = platform + "/" + (name if platform != "github" else urlsplit(url).hostname)
+                platform_name = PLATFORM_LABELS.get(platform, platform)
+                source_name = (
+                    urlsplit(url).hostname if platform == "github" else SOURCE_LABELS.get(name, name)
+                )
+                label = f"{platform_name}（{source_name}）"
                 try:
                     await self.network.fetch(platform, url, resolve_only=True)
-                    self.health[label] = "可达"
+                    self.health[label] = "正常"
                 except (SourceError, TimeoutError, OSError):
                     self.health[label] = "不可达"
 

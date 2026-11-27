@@ -19,6 +19,8 @@ from deep_extract.network import (
 )
 from deep_extract.plugin import Plugin
 from deep_extract.router import RequestRouter
+from maibot_sdk.config import extract_plugin_config_version
+from maibot_sdk.config_widgets import ConfigWidgetSnapshot
 
 
 @pytest.mark.asyncio
@@ -59,6 +61,26 @@ async def test_github_repository_keeps_description_and_readme_without_badges():
 def test_plugin_decorators_load():
     assert Plugin.config_model is Config
     assert Plugin().service is None
+
+
+def test_default_config_declares_runner_version():
+    assert extract_plugin_config_version(Plugin.build_default_config()) == "0.1.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running", [False, True])
+async def test_config_widgets_return_a_complete_snapshot(tmp_path, running):
+    plugin = Plugin()
+    plugin.set_plugin_config({})
+    if running:
+        plugin.service = object()
+        plugin.cache = CacheStore(tmp_path)
+    snapshot = ConfigWidgetSnapshot(
+        widgets=plugin.config_widgets, states=await plugin.get_config_widget_state()
+    )
+    assert "尚未检查" in snapshot.states["ecosystem_status"].text
+    assert snapshot.states["clear_cache"].disabled == (not running)
+    assert snapshot.states["check_sources"].disabled == (not running)
 
 
 @pytest.mark.asyncio
@@ -116,3 +138,46 @@ async def test_tool_long_doc_is_paginated_and_searchable(tmp_path):
     inspected = await plugin.tool_inspect(doc.doc_id, keyword="需要定位", **context)
     assert inspected["data"]["matches"][0]["page"] == 2
     assert not (await plugin.tool_inspect(doc.doc_id, page=4, **context))["success"]
+
+
+def test_network_options_validates_proxy_url():
+    with pytest.raises(ValueError, match="HTTP"):
+        Config(network={"proxy_mode": "proxy_url", "proxy_url": "ftp://invalid"})
+    cfg = Config(network={"proxy_mode": "proxy_url", "proxy_url": "http://127.0.0.1:7890"})
+    assert cfg.network.proxy_mode == "proxy_url"
+
+
+@pytest.mark.asyncio
+async def test_network_fetch_routes_via_proxy_and_blocks_private_host(monkeypatch):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=b"proxied-ok")
+
+    network = Network(
+        RequestRouter(interval_seconds=0),
+        proxy_mode="proxy_url",
+        proxy_url="http://127.0.0.1:7890",
+    )
+    monkeypatch.setattr(
+        network, "_proxy_client", lambda proxy: httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    payload = await network.fetch("x_twitter", "https://api.fxtwitter.com/jack/status/20")
+    assert payload.body == b"proxied-ok"
+    assert requests[0].url.host == "api.fxtwitter.com"
+    with pytest.raises(SourceError, match="address_denied"):
+        await network.fetch("x_twitter", "https://localhost/status/1")
+
+
+@pytest.mark.asyncio
+async def test_tool_and_api_return_friendly_chinese_errors():
+    plugin = Plugin()
+    plugin.set_plugin_config({})
+    disabled = await plugin.tool_extract("https://github.com/a/b", platform="qq", group_id="1", user_id="2")
+    assert not disabled["success"]
+    assert "停用" in disabled["error"]
+    plugin.service = type("S", (), {"matches": lambda self, v: []})()
+    unsupported = await plugin.api_extract("https://example.com/unknown")
+    assert not unsupported["success"]
+    assert "暂不支持" in unsupported["error"]

@@ -3,8 +3,11 @@
   "id": "zeyr.deep-extract",
   "version": "0.1.0",
   "name": "麦麦深读（链接提取与卡片）",
-  "description": "识别深度内容链接，提取结构化正文并按需输出模型工具结果或静默分页卡片。",
-  "author": {"name": "zeyr", "url": "https://github.com/ZeyrMe"},
+  "description": "让麦麦真正读懂群里分享的各种网页和视频链接：支持 B 站（含官方 AI 视频总结与字幕回退）、GitHub、X、微信公众号、小红书、微博、酷安、知乎等 13 个平台；还可选在 QQ 群里安静发一张按平台配色的长图解析卡片，长文章也能交给对话模型分页精读或九宫格识图。",
+  "author": {
+    "name": "zeyr",
+    "url": "https://github.com/ZeyrMe"
+  },
   "license": "MIT",
   "urls": {
     "repository": "https://github.com/ZeyrMe/deep-extract",
@@ -12,19 +15,58 @@
     "documentation": "https://github.com/ZeyrMe/deep-extract/blob/main/README.md",
     "issues": "https://github.com/ZeyrMe/deep-extract/issues"
   },
-  "host_application": {"min_version": "1.4.8", "max_version": "1.4.99"},
-  "sdk": {"min_version": "2.23.0", "max_version": "2.23.99"},
+  "host_application": {
+    "min_version": "1.4.8",
+    "max_version": "1.4.99"
+  },
+  "sdk": {
+    "min_version": "2.23.0",
+    "max_version": "2.23.99"
+  },
   "dependencies": [
-    {"type": "python_package", "name": "httpx", "version_spec": "<1,>=0.28"},
-    {"type": "python_package", "name": "beautifulsoup4", "version_spec": "<5,>=4.13"},
-    {"type": "python_package", "name": "pillow", "version_spec": ">=10,<15"}
+    {
+      "type": "python_package",
+      "name": "httpx",
+      "version_spec": "<1,>=0.28"
+    },
+    {
+      "type": "python_package",
+      "name": "beautifulsoup4",
+      "version_spec": "<5,>=4.13"
+    },
+    {
+      "type": "python_package",
+      "name": "pillow",
+      "version_spec": ">=10,<15"
+    }
   ],
   "capabilities": [
-    "api.get", "api.call", "config.get", "chat.open_session", "llm.generate", "render.html2png",
-    "send.text", "send.image", "send.hybrid", "send.forward", "send.custom"
+    "api.get",
+    "api.call",
+    "config.get",
+    "chat.open_session",
+    "llm.generate",
+    "render.html2png",
+    "send.text",
+    "send.image",
+    "send.hybrid",
+    "send.forward",
+    "send.custom"
   ],
-  "i18n": {"default_locale": "zh-CN", "supported_locales": ["zh-CN"]},
+  "i18n": {
+    "default_locale": "zh-CN",
+    "supported_locales": [
+      "zh-CN"
+    ]
+  },
   "changelog": "CHANGELOG.md",
   "plugin_type": "tool",
-  "display": {"icon": {"type": "lucide", "value": "book-open", "background": "#FCF8EE"}}
+  "display": {
+    "icon": {
+      "type": "local",
+      "value": "assets/icon.png",
+      "fallback": "book-open",
+      "background": "#FCF8EE"
+    }
+  }
 }

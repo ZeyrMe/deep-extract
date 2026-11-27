@@ -1,10 +1,49 @@
+# Treat text files consistently across platforms.
 * text=auto eol=lf
-*.py text diff=python
+
+# Repository and editor metadata.
+.gitattributes text
+.editorconfig text
+.gitignore text
+
+# Python source and stubs.
+*.py  text diff=python
+*.pyi text diff=python
+
+# Configuration, manifests, and dependency metadata.
 *.toml text
 *.json text
-*.md text
-*.png binary
-*.jpg binary
+*.yaml text
+*.yml  text
+*.ini  text
+*.cfg  text
+*.lock text
+
+# Documentation, scripts, and patches.
+*.md      text
+*.rst     text
+*.txt     text
+*.example text
+*.sh      text
+*.bash    text
+*.zsh     text
+*.ps1     text
+*.patch   -text
+
+# Windows scripts retain their native line ending when used.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# SVG remains diffable; binary assets do not.
+*.svg  text
+*.png  binary
+*.jpg  binary
 *.jpeg binary
+*.gif  binary
 *.webp binary
-*.patch whitespace=-blank-at-eol
+*.ico  binary
+*.pdf  binary
+*.zip  binary
+*.gz   binary
+*.7z   binary
+*.whl  binary

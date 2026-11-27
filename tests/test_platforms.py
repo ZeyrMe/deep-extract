@@ -6,7 +6,6 @@ import pytest
 from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links, weibo_mid
-from deep_extract.ecosystem import ChatIdentity
 from deep_extract.extractors import bilibili, external, github, web_platforms, weibo, x_twitter
 from deep_extract.network import Payload, SourceError, public_url
 from deep_extract.plugin import Plugin
@@ -111,8 +110,8 @@ async def test_sidecar_rejects_mismatched_floor():
 async def test_blacklist_and_user_scope_follow_ecosystem():
     plugin = Plugin()
     plugin._plugin_config_instance = Config(scope={"mode": "blacklist", "users": ["456"]})
-    assert not await plugin.in_scope(ChatIdentity("qq", "123", "456"))
-    assert await plugin.in_scope(ChatIdentity("qq", "123", "789"))
+    assert not await plugin.in_scope(platform="qq", group_id="123", user_id="456")
+    assert await plugin.in_scope(platform="qq", group_id="123", user_id="789")
 
 
 def test_legacy_forum_platform_expands_into_separate_platforms():
@@ -124,17 +123,18 @@ def test_legacy_forum_platform_expands_into_separate_platforms():
 def test_content_kind_toggles_filter_links_and_operations():
     cfg = Config(
         sources={
+            "allow_cv": False,
             "kinds": {
-                "bilibili_cv": False,
                 "bilibili_bare_bv": False,
                 "github_list": False,
                 "github_floor": False,
                 "comments": False,
                 "quote_repost": False,
-            }
+            },
         }
     )
-    service = ExtractionService(cfg.sources, cfg.limits, None, SimpleNamespace(), None)
+    assert cfg.kinds.bilibili_cv is False
+    service = ExtractionService(cfg.sources, cfg.limits, None, SimpleNamespace(), None, kinds=cfg.kinds)
     assert not service.matches("BV1xx411c7mD")
     assert not service.matches("https://www.bilibili.com/read/cv12")
     assert len(service.matches("av12")) == 1

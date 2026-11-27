@@ -1,36 +1,42 @@
+# Generated from config_models.py; instance config.toml stays local.
 enabled = true
+show_advanced = false
 insights_enabled = false
 
-[scope]
-mode = "whitelist"
-groups = ["123456"]
-privates = []
-users = []
-exclude = []
-allow_private = false
+[plugin]
+config_version = "0.1.0"
 
 [bot]
 enabled = false
-enabled_platforms = []
 card_theme = "platform"
+layout = "card_direct_attachments_forward"
 show_video_ai_summary = true
 translate = false
+enabled_platforms = []
 forward_full_text = true
-layout = "card_direct_attachments_forward"
+card_summary_threshold = 1000
+floor_summary_threshold = 600
+max_pages = 12
 video = false
-
-[model]
-summarize = true
-auto_image_grid = false
+video_megabytes = 30
+video_seconds = 180
 
 [sources]
+enabled_platforms = ["bilibili", "github", "xiaoheihe", "coolapk", "wechat", "x_twitter", "xiaohongshu", "weibo", "douyin", "zhihu", "nga", "tieba", "douban"]
+bilibili_sources = ["official", "vxbilibili", "external"]
 bilibili_sessdata_env = ""
 github_sources = ["https://api.github.com"]
 github_token_env = ""
+twitter_sources = ["fxtwitter", "vxtwitter", "external"]
+coolapk_sources = ["coolapk1s", "external", "official"]
+zhihu_sources = ["official", "fxzhihu", "external"]
 external_url = ""
 external_token_env = ""
+max_comments = 5
+max_media_items = 9
+allow_cv = true
 
-[sources.kinds]
+[kinds]
 bilibili_video = true
 bilibili_bare_bv = true
 bilibili_bare_av = true
@@ -47,3 +53,36 @@ github_floor = true
 comments = true
 quote_repost = true
 floor_anchor = true
+
+[model]
+summarize = true
+llm_summary_threshold = 2500
+page_chars = 2500
+auto_image_grid = false
+vision_model = ""
+
+[limits]
+dedupe_seconds = 180
+cooldown_seconds = 5
+interval_seconds = 1.5
+circuit_seconds = 600
+max_links = 2
+max_parallel = 4
+timeout_seconds = 18
+cache_minutes = 60
+cache_megabytes = 500
+
+[network]
+proxy_mode = "env"
+proxy_url = ""
+
+[scope]
+mode = "all"
+groups = []
+privates = []
+users = []
+exclude = []
+allow_private = true
+reference_cache_seconds = 60
+api_timeout_seconds = 0.4
+max_tracked_streams = 256

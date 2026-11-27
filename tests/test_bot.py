@@ -8,13 +8,13 @@ import pytest
 from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links
-from deep_extract.ecosystem import ChatIdentity, optional_api
 from deep_extract.models import NormalizedDoc
 from deep_extract.plugin import Plugin
 from deep_extract.renderer.paginator import CardBlock, paginate
 from deep_extract.renderer.render import render_cards, split_tall
 from deep_extract.renderer.templates import card
 from deep_extract.router import RequestRouter
+from deep_extract.runtime import optional_api
 from maibot_sdk.capabilities.render import RenderCapability
 from maibot_sdk.context import PluginContext
 from PIL import Image
@@ -102,7 +102,7 @@ async def test_observation_group_remains_silent(insights_enabled):
 async def test_scope_references_use_host_envelope(scope, groups, success, expected):
     call = AsyncMock(return_value=api_result({"resolved": True, "groups": groups}, success=success))
     plugin = configured_hook(Config(scope=scope), call=call)
-    assert await plugin.in_scope(ChatIdentity.from_message(inbound(""))) is expected
+    assert await plugin.in_scope(inbound("")) is expected
 
 
 @pytest.mark.asyncio

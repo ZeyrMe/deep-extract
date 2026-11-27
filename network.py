@@ -6,6 +6,7 @@ import json
 import socket
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
+from urllib.request import getproxies_environment, proxy_bypass_environment
 
 import httpx
 
@@ -32,7 +33,45 @@ class Payload:
             raise SourceError("invalid_json") from exc
 
 
+def public_host(host: str) -> None:
+    cleaned = host.rstrip(".").lower()
+    if (
+        "%" in cleaned
+        or cleaned == "localhost"
+        or cleaned.endswith((".localhost", ".local", ".internal", ".home", ".lan"))
+    ):
+        raise SourceError("address_denied")
+    try:
+        address = ipaddress.ip_address(cleaned)
+    except ValueError:
+        if "." not in cleaned:
+            raise SourceError("address_denied") from None
+        return
+    if (
+        not address.is_global
+        or address.is_multicast
+        or (getattr(address, "ipv4_mapped", None) and not address.ipv4_mapped.is_global)
+    ):
+        raise SourceError("address_denied")
+
+
+def select_proxy(url: str, proxy_mode: str, proxy_url: str) -> str | None:
+    if proxy_mode == "direct":
+        return None
+    if proxy_mode == "proxy_url":
+        return proxy_url or None
+    if proxy_mode != "env":
+        return None
+    parts = urlsplit(url)
+    proxies = getproxies_environment()
+    if proxy_bypass_environment(parts.netloc, proxies):
+        return None
+    proxy = proxies.get(parts.scheme) or proxies.get("all")
+    return f"http://{proxy}" if proxy and "://" not in proxy else proxy
+
+
 async def public_address(host: str, port: int) -> str:
+    public_host(host)
     records = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     addresses = [ipaddress.ip_address(record[4][0]) for record in records]
     if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
@@ -41,13 +80,30 @@ async def public_address(host: str, port: int) -> str:
 
 
 class Network:
-    def __init__(self, router, *, timeout: float = 12):
+    def __init__(
+        self,
+        router,
+        *,
+        timeout: float = 12,
+        proxy_mode: str = "env",
+        proxy_url: str = "",
+    ):
         self.router = router
         self.timeout = timeout
+        self.proxy_mode = proxy_mode
+        self.proxy_url = proxy_url
 
     def client(self):
         return httpx.AsyncClient(
             trust_env=False, timeout=self.timeout, limits=httpx.Limits(max_keepalive_connections=0)
+        )
+
+    def _proxy_client(self, proxy: str):
+        return httpx.AsyncClient(
+            proxy=proxy,
+            trust_env=False,
+            timeout=self.timeout,
+            limits=httpx.Limits(max_keepalive_connections=0),
         )
 
     async def fetch(
@@ -63,7 +119,7 @@ class Network:
         payload=None,
         private=False,
     ) -> Payload:
-        async with asyncio.timeout(self.timeout), self.client() as client:
+        async with asyncio.timeout(self.timeout):
             current = httpx.URL(url)
             original = current.netloc
             user_agent = API_USER_AGENT if platform in {"github", "x_twitter"} else BROWSER_USER_AGENT
@@ -82,8 +138,17 @@ class Network:
                 if resolve_only and hop and current.host != httpx.URL(url).host:
                     return Payload(str(current), b"", "")
                 await self.router.pace(platform)
-                address = current.host if private else await public_address(current.host, port)
-                request_url = current.copy_with(host=address)
+                proxy = None if private else select_proxy(str(current), self.proxy_mode, self.proxy_url)
+                if proxy:
+                    public_host(current.host)
+                    request_url = current
+                    extensions = {}
+                    client_cm = self._proxy_client(proxy)
+                else:
+                    address = current.host if private else await public_address(current.host, port)
+                    request_url = current.copy_with(host=address)
+                    extensions = {"sni_hostname": current.host}
+                    client_cm = self.client()
                 request_headers = {
                     "User-Agent": user_agent,
                     "Host": current.netloc.decode(),
@@ -91,29 +156,32 @@ class Network:
                 if current.netloc == original and current.scheme == httpx.URL(url).scheme:
                     request_headers.update(headers or {})
                 try:
-                    client.cookies.clear()
-                    async with client.stream(
-                        method,
-                        request_url,
-                        headers=request_headers,
-                        json=payload,
-                        extensions={"sni_hostname": current.host},
-                    ) as response:
-                        if response.status_code in {301, 302, 303, 307, 308}:
-                            location = response.headers.get("location")
-                            if not location or method != "GET" or private:
-                                raise SourceError("redirect_denied")
-                            current = httpx.URL(urljoin(str(current), location))
-                            continue
-                        response.raise_for_status()
-                        if resolve_only:
-                            return Payload(str(current), b"", "")
-                        chunks = bytearray()
-                        async for chunk in response.aiter_bytes(chunk_size=65536):
-                            if len(chunks) + len(chunk) > limit:
-                                raise SourceError("response_too_large")
-                            chunks.extend(chunk)
-                        return Payload(str(current), bytes(chunks), response.headers.get("content-type", ""))
+                    async with client_cm as client:
+                        client.cookies.clear()
+                        async with client.stream(
+                            method,
+                            request_url,
+                            headers=request_headers,
+                            json=payload,
+                            extensions=extensions,
+                        ) as response:
+                            if response.status_code in {301, 302, 303, 307, 308}:
+                                location = response.headers.get("location")
+                                if not location or method != "GET" or private:
+                                    raise SourceError("redirect_denied")
+                                current = httpx.URL(urljoin(str(current), location))
+                                continue
+                            response.raise_for_status()
+                            if resolve_only:
+                                return Payload(str(current), b"", "")
+                            chunks = bytearray()
+                            async for chunk in response.aiter_bytes(chunk_size=65536):
+                                if len(chunks) + len(chunk) > limit:
+                                    raise SourceError("response_too_large")
+                                chunks.extend(chunk)
+                            return Payload(
+                                str(current), bytes(chunks), response.headers.get("content-type", "")
+                            )
                 except httpx.HTTPError as exc:
                     status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else "network"
                     raise SourceError(f"upstream_{status}") from exc

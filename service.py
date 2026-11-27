@@ -96,17 +96,18 @@ def is_short(target):
 
 
 class ExtractionService:
-    def __init__(self, sources, limits, router, network, cache):
+    def __init__(self, sources, limits, router, network, cache, kinds=None):
         self.sources = sources
         self.limits = limits
         self.router = router
         self.network = network
         self.cache = cache
+        self.kinds = kinds if kinds is not None else getattr(sources, "kinds", None)
         self.slots = asyncio.Semaphore(limits.max_parallel)
         self.locks = [asyncio.Lock() for _ in range(64)]
 
     def matches(self, value):
-        kinds = getattr(self.sources, "kinds", None)
+        kinds = self.kinds
         allow_cv = self.sources.allow_cv and (kinds.bilibili_cv if kinds else True)
         allow_bare_bv = kinds.bilibili_bare_bv if kinds else True
         allow_bare_av = kinds.bilibili_bare_av if kinds else True
@@ -177,7 +178,7 @@ class ExtractionService:
     def operations(self, target):
         platform = target.platform
         sources = self.sources
-        kinds = getattr(sources, "kinds", None)
+        kinds = self.kinds
         net = self.network
         comments = sources.max_comments if (not kinds or kinds.comments) else 0
         include_quote = kinds.quote_repost if kinds else True

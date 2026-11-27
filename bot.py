@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
@@ -10,17 +11,53 @@ from maibot_sdk import HookHandler
 from maibot_sdk.types import HookOrder
 
 from .detection import ID_RE, URL_RE
-from .ecosystem import ChatIdentity, optional_api
+from .ecosystem import ChatIdentity
 from .network import SourceError, public_url
 from .processors.language import language
 from .processors.summarizer import summarize, transform
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
 from .renderer.templates import format_duration
+from .runtime import optional_api
 
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
 NO_HISTORY = {"storage_message": False, "sync_to_maisaka_history": False, "return_details": True}
+
+
+@dataclass(frozen=True, slots=True)
+class ShareIdentity:
+    platform: str = ""
+    group_id: str = ""
+    user_id: str = ""
+    nickname: str = ""
+    stream_id: str = ""
+    account_id: str = ""
+    scope: str = ""
+
+    @classmethod
+    def from_message(cls, message):
+        info = message.get("message_info") or {}
+        chat = message.get("chat") or {}
+        user = info.get("user_info") or {}
+        group = info.get("group_info") or {}
+        return cls(
+            str(message.get("platform") or chat.get("platform") or info.get("platform") or "qq"),
+            str(group.get("group_id") or chat.get("group_id") or message.get("group_id") or ""),
+            str(user.get("user_id") or chat.get("user_id") or message.get("user_id") or ""),
+            str(user.get("user_cardname") or user.get("user_nickname") or ""),
+            str(message.get("session_id") or message.get("stream_id") or chat.get("session_id") or ""),
+            str(message.get("account_id") or ""),
+            str(message.get("scope") or ""),
+        )
+
+    @property
+    def anchor(self):
+        if self.group_id:
+            return f"{self.platform}:group:{self.group_id}"
+        if self.user_id:
+            return f"{self.platform}:private:{self.user_id}"
+        return ""
 
 
 def encoded(data):
@@ -63,12 +100,17 @@ def share_message(message):
 
 
 class BotMixin:
+    async def remember_scope(self, message=None, **kwargs):
+        return await self.passive_extract(message=message, **kwargs)
+
     @HookHandler("chat.receive.after_process", order=HookOrder.EARLY)
     async def passive_extract(self, message=None, **kwargs):
-        if not self.service or not self.config.enabled or not message or message.get("is_notify"):
+        if not message or message.get("is_notify"):
             return CONTINUE
-        chat = ChatIdentity.from_message(message)
-        self.remember(chat)
+        self.scope_gate.remember(ChatIdentity.from_message(message), self.config.scope.max_tracked_streams)
+        if not self.service or not self.config.enabled:
+            return CONTINUE
+        chat = ShareIdentity.from_message(message)
         if chat.platform != "qq" or not chat.group_id or not chat.stream_id:
             return CONTINUE
         if not (self.config.bot.enabled or self.config.insights_enabled):
@@ -87,7 +129,7 @@ class BotMixin:
             or (not only_share and not self.config.insights_enabled)
             or len(self.jobs) >= capacity
             or self.router.cooling(chat.stream_id)
-            or not await self.in_scope(chat)
+            or not await self.in_scope(message)
         ):
             return CONTINUE
         allowed_bot = set(self.config.bot.enabled_platforms)
@@ -144,11 +186,17 @@ class BotMixin:
                     self.ctx.logger.warning("静默深读任务失败 (%s)", type(exc).__name__)
                 if send_card:
                     await self.try_send(
-                        self.ctx.send.text, f"暂时无法提取，原链接\n{public_url(target.url)}", chat.stream_id
+                        self.ctx.send.text,
+                        f"没能打开这条链接的内容，先附上原链接：\n{public_url(target.url)}",
+                        chat.stream_id,
                     )
         expected = sum(1 for t in targets if not allowed_bot or t.platform in allowed_bot)
         if output and expected and skipped == expected:
-            await self.try_send(self.ctx.send.text, "这条链接近期已解析。", chat.stream_id)
+            await self.try_send(
+                self.ctx.send.text,
+                "这条链接刚才已经解析过啦，往上翻一下就能看到卡片。",
+                chat.stream_id,
+            )
 
     async def try_send(self, operation, *args, **kwargs):
         try:
