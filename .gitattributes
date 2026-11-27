@@ -7,3 +7,4 @@
 *.jpg binary
 *.jpeg binary
 *.webp binary
+*.patch whitespace=-blank-at-eol

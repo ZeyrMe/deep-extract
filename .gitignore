@@ -8,6 +8,7 @@ htmlcov/
 .env
 config.toml
 runtime/
+.scratch/
 .DS_Store
 build/
 dist/

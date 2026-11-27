@@ -1,0 +1,27 @@
+enabled = true
+insights_enabled = false
+
+[scope]
+mode = "whitelist"
+groups = ["123456"]
+privates = []
+users = []
+exclude = []
+allow_private = false
+
+[bot]
+enabled = false
+translate = false
+forward_full_text = true
+layout = "card_direct_attachments_forward"
+video = false
+
+[model]
+summarize = true
+auto_image_grid = false
+
+[sources]
+github_sources = ["https://api.github.com"]
+github_token_env = ""
+external_url = ""
+external_token_env = ""
