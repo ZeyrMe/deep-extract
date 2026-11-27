@@ -39,10 +39,10 @@ class Network:
     def __init__(self, router, *, timeout: float = 12):
         self.router = router
         self.timeout = timeout
-        self.client = httpx.AsyncClient(
-            trust_env=False,
-            timeout=timeout,
-            limits=httpx.Limits(max_connections=12, max_keepalive_connections=0),
+
+    def client(self):
+        return httpx.AsyncClient(
+            trust_env=False, timeout=self.timeout, limits=httpx.Limits(max_keepalive_connections=0)
         )
 
     async def fetch(
@@ -58,7 +58,7 @@ class Network:
         payload=None,
         private=False,
     ) -> Payload:
-        async with asyncio.timeout(self.timeout):
+        async with asyncio.timeout(self.timeout), self.client() as client:
             current = httpx.URL(url)
             original = current.netloc
             for hop in range(5):
@@ -71,6 +71,8 @@ class Network:
                     or (allowed and not allowed(current.host))
                 ):
                     raise SourceError("url_denied")
+                if current.scheme == "http" and httpx.URL(url).scheme == "https":
+                    raise SourceError("redirect_downgrade")
                 if resolve_only and hop and current.host != httpx.URL(url).host:
                     return Payload(str(current), b"", "")
                 await self.router.pace(platform)
@@ -83,7 +85,8 @@ class Network:
                 if current.netloc == original and current.scheme == httpx.URL(url).scheme:
                     request_headers.update(headers or {})
                 try:
-                    async with self.client.stream(
+                    client.cookies.clear()
+                    async with client.stream(
                         method,
                         request_url,
                         headers=request_headers,
@@ -96,9 +99,9 @@ class Network:
                                 raise SourceError("redirect_denied")
                             current = httpx.URL(urljoin(str(current), location))
                             continue
+                        response.raise_for_status()
                         if resolve_only:
                             return Payload(str(current), b"", "")
-                        response.raise_for_status()
                         chunks = bytearray()
                         async for chunk in response.aiter_bytes(chunk_size=65536):
                             if len(chunks) + len(chunk) > limit:

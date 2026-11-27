@@ -35,6 +35,12 @@ async def extract(target, network, base="https://api.github.com", token="", comm
 
     route = parts[2:]
     root = await get(prefix)
+    if (
+        not isinstance(root, dict)
+        or root.get("private") is not False
+        or root.get("visibility", "public") != "public"
+    ):
+        raise SourceError("repository_not_public")
     metadata = {
         "stars": root.get("stargazers_count"),
         "forks": root.get("forks_count"),

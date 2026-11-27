@@ -9,3 +9,6 @@ htmlcov/
 config.toml
 runtime/
 .DS_Store
+build/
+dist/
+*.egg-info/

@@ -4,6 +4,8 @@ import json
 import os
 import time
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
 from typing import Any
 
 from .models import NormalizedDoc
@@ -14,39 +16,73 @@ class CacheStore:
         self.root = root
         self.ttl_seconds = max(60, ttl_seconds)
         self.max_bytes = max(1024 * 1024, max_bytes)
-        for name in ("docs", "media", "cards", "grids"):
+        self.lock = RLock()
+        for name in ("docs", "media", "cards", "grids", "aliases"):
             (root / name).mkdir(parents=True, exist_ok=True)
 
     def _safe_doc_id(self, doc_id: str) -> str:
-        if not doc_id or any(
-            char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for char in doc_id
+        if (
+            not doc_id
+            or len(doc_id) > 128
+            or any(
+                char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+                for char in doc_id
+            )
         ):
             raise ValueError("invalid cache key")
         return doc_id
 
     def get_doc(self, doc_id: str) -> NormalizedDoc | None:
-        path = self.root / "docs" / f"{self._safe_doc_id(doc_id)}.json"
         try:
-            if time.time() - path.stat().st_mtime > self.ttl_seconds:
-                path.unlink(missing_ok=True)
-                return None
-            return NormalizedDoc.from_dict(json.loads(path.read_text(encoding="utf-8")))
-        except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError, TypeError):
+            data = self.read("docs", doc_id, "json")
+            return NormalizedDoc.from_dict(json.loads(data)) if data else None
+        except (OSError, ValueError, TypeError, AttributeError):
             return None
 
     def put_doc(self, doc: NormalizedDoc) -> None:
-        path = self.root / "docs" / f"{self._safe_doc_id(doc.doc_id)}.json"
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(doc.to_dict(), ensure_ascii=False), encoding="utf-8")
-        os.replace(temp, path)
-        self.prune()
+        self.write("docs", doc.doc_id, "json", json.dumps(doc.to_dict(), ensure_ascii=False).encode())
+
+    def read(self, category, key, suffix):
+        path = self.root / category / f"{self._safe_doc_id(key)}.{suffix}"
+        with self.lock:
+            try:
+                stat = path.stat()
+                if time.time() - stat.st_mtime > self.ttl_seconds:
+                    path.unlink(missing_ok=True)
+                    return None
+                data = path.read_bytes()
+                os.utime(path, (time.time(), stat.st_mtime))
+                return data
+            except FileNotFoundError:
+                return None
+
+    def write(self, category, key, suffix, data):
+        path = self.root / category / f"{self._safe_doc_id(key)}.{suffix}"
+        if len(data) > self.max_bytes:
+            return
+        with self.lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            self._prune(self.max_bytes - len(data))
+            with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+                temp = Path(temporary.name)
+                try:
+                    temporary.write(data)
+                    temporary.close()
+                    os.replace(temp, path)
+                finally:
+                    temp.unlink(missing_ok=True)
 
     def clear(self) -> None:
-        for path in self.root.rglob("*"):
-            if path.is_file():
-                path.unlink(missing_ok=True)
+        with self.lock:
+            for path in self.root.rglob("*"):
+                if path.is_file():
+                    path.unlink(missing_ok=True)
 
     def prune(self) -> None:
+        with self.lock:
+            self._prune(self.max_bytes)
+
+    def _prune(self, maximum):
         now = time.time()
         files = []
         total = 0
@@ -54,21 +90,21 @@ class CacheStore:
             if not path.is_file():
                 continue
             try:
-                age = now - path.stat().st_mtime
-                size = path.stat().st_size
+                stat = path.stat()
             except OSError:
                 continue
-            if age > self.ttl_seconds:
+            if now - stat.st_mtime > self.ttl_seconds:
                 path.unlink(missing_ok=True)
                 continue
-            total += size
-            files.append((path.stat().st_mtime, size, path))
+            total += stat.st_size
+            files.append((stat.st_atime_ns, stat.st_size, path))
         for _, size, path in sorted(files):
-            if total <= self.max_bytes:
+            if total <= maximum:
                 break
             path.unlink(missing_ok=True)
             total -= size
 
     def stats(self) -> dict[str, Any]:
-        files = [path for path in self.root.rglob("*") if path.is_file()]
-        return {"files": len(files), "bytes": sum(path.stat().st_size for path in files)}
+        with self.lock:
+            files = [path for path in self.root.rglob("*") if path.is_file()]
+            return {"files": len(files), "bytes": sum(path.stat().st_size for path in files)}

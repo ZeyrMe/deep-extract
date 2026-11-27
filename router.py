@@ -31,6 +31,7 @@ class RequestRouter:
         self._last: defaultdict[str, float] = defaultdict(float)
         self._circuits: dict[str, Circuit] = {}
         self._locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
+        self._source_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
     def duplicate(self, scope: str, doc_id: str) -> bool:
         now = time.monotonic()
@@ -55,19 +56,23 @@ class RequestRouter:
         return False
 
     async def run[Result](self, source: str, operation: Callable[[], Awaitable[Result]]) -> Result:
-        circuit = self._circuits.setdefault(source, Circuit())
-        if circuit.open_until > time.monotonic():
-            raise RuntimeError("source_circuit_open")
-        try:
-            result = await operation()
-        except (OSError, TimeoutError, RuntimeError):
-            circuit.failures += 1
-            if circuit.failures >= 3:
-                circuit.open_until = time.monotonic() + self.circuit_seconds
-            raise
-        circuit.failures = 0
-        circuit.open_until = 0
-        return result
+        async with self._source_locks[source]:
+            circuit = self._circuits.setdefault(source, Circuit())
+            if circuit.open_until > time.monotonic():
+                raise RuntimeError("source_circuit_open")
+            try:
+                result = await operation()
+            except (OSError, TimeoutError, RuntimeError) as exc:
+                if str(exc) not in {"floor_unavailable", "repository_not_public", "upstream_404"} and not str(
+                    exc
+                ).startswith(("invalid_", "unsupported_")):
+                    circuit.failures += 1
+                    if circuit.failures >= 3:
+                        circuit.open_until = time.monotonic() + self.circuit_seconds
+                raise
+            circuit.failures = 0
+            circuit.open_until = 0
+            return result
 
     async def pace(self, platform: str) -> None:
         async with self._locks[platform]:
