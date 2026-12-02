@@ -3,6 +3,9 @@ from __future__ import annotations
 import base64
 import re
 from html import escape
+from urllib.parse import urlsplit
+
+from .icons import icon, platform_icon
 
 LABELS = {
     "bilibili": "哔哩哔哩",
@@ -20,6 +23,22 @@ LABELS = {
     "douban": "豆瓣",
 }
 
+LAYOUT_MODES = {
+    "bilibili": "video",
+    "douyin": "video",
+    "github": "github",
+    "xiaohongshu": "gallery",
+    "coolapk": "gallery",
+    "xiaoheihe": "gallery",
+    "weibo": "social",
+    "x_twitter": "social",
+    "wechat": "article",
+    "zhihu": "article",
+    "nga": "article",
+    "tieba": "article",
+    "douban": "article",
+}
+
 SKINS = {
     "bilibili": {
         "accent": "#fb7299",
@@ -28,10 +47,10 @@ SKINS = {
         "card": "#ffffff",
         "text": "#18191c",
         "muted": "#61666d",
-        "soft": "#fff1f5",
-        "border": "#e3e5e7",
+        "soft": "#fff2f6",
+        "border": "#eceef2",
         "radius": "18px",
-        "font_scale": "1.6",
+        "font_scale": "1.68",
     },
     "github": {
         "accent": "#0969da",
@@ -43,7 +62,7 @@ SKINS = {
         "soft": "#f6f8fa",
         "border": "#d1d9e0",
         "radius": "14px",
-        "font_scale": "1.58",
+        "font_scale": "1.64",
     },
     "weibo": {
         "accent": "#ff8200",
@@ -52,10 +71,10 @@ SKINS = {
         "card": "#ffffff",
         "text": "#222222",
         "muted": "#6e6e73",
-        "soft": "#fff7ed",
-        "border": "#e8e4dc",
-        "radius": "16px",
-        "font_scale": "1.64",
+        "soft": "#fff7ee",
+        "border": "#ebe6dd",
+        "radius": "18px",
+        "font_scale": "1.68",
     },
     "x_twitter": {
         "accent": "#1d9bf0",
@@ -64,58 +83,58 @@ SKINS = {
         "card": "#ffffff",
         "text": "#0f1419",
         "muted": "#536471",
-        "soft": "#f0f7fc",
-        "border": "#cfd9de",
+        "soft": "#f2f8fd",
+        "border": "#e1e8ed",
         "radius": "18px",
-        "font_scale": "1.62",
+        "font_scale": "1.66",
     },
     "coolapk": {
         "accent": "#11ab60",
         "secondary": "#0c8549",
-        "bg": "#f1f6f3",
+        "bg": "#eff5f1",
         "card": "#ffffff",
-        "text": "#1e2421",
+        "text": "#1c231f",
         "muted": "#5c6861",
-        "soft": "#eefaf3",
-        "border": "#dce7e0",
-        "radius": "16px",
-        "font_scale": "1.62",
+        "soft": "#eef9f2",
+        "border": "#dfe9e2",
+        "radius": "18px",
+        "font_scale": "1.68",
     },
     "xiaoheihe": {
-        "accent": "#22252a",
+        "accent": "#1c1f24",
         "secondary": "#4f5560",
-        "bg": "#eff1f5",
+        "bg": "#edf0f4",
         "card": "#ffffff",
-        "text": "#1b1d22",
-        "muted": "#626770",
+        "text": "#191c22",
+        "muted": "#616770",
         "soft": "#f3f4f7",
-        "border": "#dfe2e8",
-        "radius": "16px",
-        "font_scale": "1.6",
+        "border": "#e2e5eb",
+        "radius": "18px",
+        "font_scale": "1.68",
     },
     "xiaohongshu": {
         "accent": "#ff2442",
         "secondary": "#d81b36",
-        "bg": "#faf3f4",
+        "bg": "#f8f2f3",
         "card": "#ffffff",
         "text": "#222222",
-        "muted": "#6c6366",
-        "soft": "#fff1f3",
-        "border": "#f0dde0",
+        "muted": "#6e6366",
+        "soft": "#fff2f4",
+        "border": "#f0e1e4",
         "radius": "20px",
-        "font_scale": "1.64",
+        "font_scale": "1.7",
     },
     "wechat": {
         "accent": "#07c160",
         "secondary": "#059a4c",
-        "bg": "#f2f5f3",
-        "card": "#fffefb",
-        "text": "#222624",
-        "muted": "#646d68",
-        "soft": "#effaf3",
-        "border": "#e0e6e2",
-        "radius": "14px",
-        "font_scale": "1.72",
+        "bg": "#f2f4f3",
+        "card": "#ffffff",
+        "text": "#1f2321",
+        "muted": "#6e7671",
+        "soft": "#f1f9f4",
+        "border": "#e4ebe6",
+        "radius": "16px",
+        "font_scale": "1.76",
     },
     "zhihu": {
         "accent": "#0066ff",
@@ -123,11 +142,11 @@ SKINS = {
         "bg": "#f4f6f9",
         "card": "#ffffff",
         "text": "#191b1f",
-        "muted": "#606770",
-        "soft": "#f0f5ff",
-        "border": "#dfe4ec",
-        "radius": "14px",
-        "font_scale": "1.72",
+        "muted": "#646c77",
+        "soft": "#f2f6ff",
+        "border": "#e2e7f0",
+        "radius": "16px",
+        "font_scale": "1.75",
     },
     "nga": {
         "accent": "#591804",
@@ -138,8 +157,8 @@ SKINS = {
         "muted": "#6f4e37",
         "soft": "#f9efd6",
         "border": "#d9c89e",
-        "radius": "12px",
-        "font_scale": "1.64",
+        "radius": "14px",
+        "font_scale": "1.68",
     },
     "tieba": {
         "accent": "#3385ff",
@@ -150,8 +169,8 @@ SKINS = {
         "muted": "#5d6774",
         "soft": "#eef4ff",
         "border": "#dce4ef",
-        "radius": "14px",
-        "font_scale": "1.62",
+        "radius": "16px",
+        "font_scale": "1.68",
     },
     "douban": {
         "accent": "#00b51d",
@@ -162,8 +181,8 @@ SKINS = {
         "muted": "#5c685c",
         "soft": "#eef9ef",
         "border": "#d9e7da",
-        "radius": "14px",
-        "font_scale": "1.64",
+        "radius": "16px",
+        "font_scale": "1.7",
     },
 }
 
@@ -177,26 +196,26 @@ DEFAULT_SKIN = {
     "soft": "#f4f1ea",
     "border": "#d6d3c9",
     "radius": "16px",
-    "font_scale": "1.6",
+    "font_scale": "1.68",
 }
 
 COUNTS = {
-    "stars": "Star",
-    "forks": "Fork",
-    "view": "播放",
-    "danmaku": "弹幕",
-    "likes": "赞",
-    "like": "赞",
-    "coin": "投币",
-    "favorite": "收藏",
-    "replies": "评论",
-    "reply": "评论",
-    "retweets": "转发",
-    "share": "分享",
-    "language": "语言",
-    "license": "协议",
-    "updated_at": "更新",
-    "duration": "时长",
+    "stars": ("Star", "star"),
+    "forks": ("Fork", "git_fork"),
+    "view": ("播放", "play"),
+    "danmaku": ("弹幕", "message_square"),
+    "likes": ("赞", "thumbs_up"),
+    "like": ("赞", "heart"),
+    "coin": ("投币", "coins"),
+    "favorite": ("收藏", "bookmark"),
+    "replies": ("评论", "message_square"),
+    "reply": ("评论", "message_square"),
+    "retweets": ("转发", "repeat"),
+    "share": ("分享", "share"),
+    "language": ("语言", ""),
+    "license": ("协议", "scale"),
+    "updated_at": ("更新", "clock"),
+    "duration": ("时长", "clock"),
 }
 
 LANG_COLORS = {
@@ -209,12 +228,6 @@ LANG_COLORS = {
     "Java": "#B07219",
     "Kotlin": "#A97BFF",
     "Swift": "#F05138",
-}
-
-PLATFORM_SVGS = {
-    "bilibili": "<svg viewBox='0 0 24 24' width='16' height='16' fill='currentColor'><path d='M7.2 3.3 9.5 6h5l2.3-2.7a.9.9 0 1 1 1.4 1.2L16.9 6H19a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3h2.1L5.8 4.5a.9.9 0 1 1 1.4-1.2ZM5 8a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1H5Zm3.5 3.5a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1Zm7 0a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1Z'/></svg>",
-    "github": "<svg viewBox='0 0 24 24' width='16' height='16' fill='currentColor'><path d='M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.8c-2.8.6-3.4-1.2-3.4-1.2-.5-1.1-1.1-1.4-1.1-1.4-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.5 2.4 1.1 3 .8.1-.6.3-1.1.6-1.3-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .9-.3 2.8 1a9.5 9.5 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.4 4.7-4.6 5 .4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2Z'/></svg>",
-    "x_twitter": "<svg viewBox='0 0 24 24' width='15' height='15' fill='currentColor'><path d='M18.2 3H21l-6.5 7.4L22 21h-5.9l-4.6-6-5.3 6H3.4l7-8L2.8 3H9l4.1 5.5L18.2 3Z'/></svg>",
 }
 
 FENCE_RE = re.compile(r"```([A-Za-z0-9_+-]*)\n(.*?)```", re.S)
@@ -230,6 +243,16 @@ def format_duration(seconds) -> str:
     hours, rem = divmod(total, 3600)
     minutes, secs = divmod(rem, 60)
     return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
+
+
+def _compact_num(value) -> str:
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if num >= 10000:
+        return f"{num / 10000:.1f}万".replace(".0万", "万")
+    return str(num)
 
 
 def _inline_md(escaped_text: str) -> str:
@@ -307,7 +330,7 @@ def _render_md_prose(text: str) -> str:
 def _resolve_skin(platform: str, theme: str) -> dict[str, str]:
     skin = dict(SKINS.get(platform, DEFAULT_SKIN))
     if theme == "minimal":
-        skin.update(bg="#f4f5f7", card="#ffffff", accent="#334155", soft="#f8fafc", border="#e2e8f0")
+        skin.update(bg="#f4f5f7", card="#ffffff", accent="#334155", soft="#f8fafc", border="#e5e7eb")
     elif theme == "dark":
         skin.update(
             bg="#0d1117",
@@ -332,8 +355,11 @@ def _status_pill(doc) -> str:
             return "<span class='pill pill-red'>Closed</span>"
         if kind == "release" and doc.metadata.get("tag"):
             return f"<span class='pill pill-blue'>{escape(str(doc.metadata['tag']))}</span>"
-    if doc.platform == "bilibili" and doc.metadata.get("tname"):
-        return f"<span class='pill'>{escape(str(doc.metadata['tname']))}</span>"
+    if doc.platform == "bilibili":
+        kind = str(doc.metadata.get("kind") or "")
+        label = doc.metadata.get("tname") or ("动态" if kind == "dynamic" else "")
+        if label:
+            return f"<span class='pill'>{escape(str(label))}</span>"
     if doc.platform == "nga":
         parts = []
         if doc.metadata.get("forum_name"):
@@ -342,28 +368,64 @@ def _status_pill(doc) -> str:
             parts.append(f"#{doc.metadata['floor']}")
         if parts:
             return f"<span class='pill'>{escape(' · '.join(parts))}</span>"
+    if doc.platform == "zhihu" and doc.metadata.get("kind"):
+        kind_map = {"answer": "知乎回答", "article": "知乎专栏", "question": "知乎提问"}
+        text = kind_map.get(str(doc.metadata["kind"]), "")
+        if text:
+            return f"<span class='pill'>{escape(text)}</span>"
     return ""
 
 
-def _format_metric(key: str, label: str, value) -> str:
+def _format_metric(key: str, label: str, icon_name: str, value) -> str:
     if key == "duration":
         formatted = format_duration(value)
         if not formatted:
             return ""
-        return f"<span class='metric'><b>{escape(label)}</b> {escape(formatted)}</span>"
+        return f"<span class='metric'>{icon(icon_name, 13)}<b>{escape(formatted)}</b></span>"
     if key == "updated_at":
         text = str(value)[:10]
-        return f"<span class='metric'><b>{escape(label)}</b> {escape(text)}</span>"
+        return f"<span class='metric'>{icon(icon_name, 13)}<span>{escape(text)}</span></span>"
     if key == "language":
         color = LANG_COLORS.get(str(value), "#6e7781")
-        return (
-            f"<span class='metric'><i class='dot' style='background:{color}'></i>"
-            f"<b>{escape(label)}</b> {escape(str(value))}</span>"
-        )
-    return f"<span class='metric'><b>{escape(label)}</b> {escape(str(value))}</span>"
+        return f"<span class='metric'><i class='dot' style='background:{color}'></i><b>{escape(str(value))}</b></span>"
+    num = _compact_num(value)
+    svg = icon(icon_name, 13)
+    return f"<span class='metric'>{svg}<b>{escape(num)}</b><span class='m-lbl'>{escape(label)}</span></span>"
 
 
-def _render_block(block, skin: dict[str, str]) -> str:
+def _metrics_html(doc) -> str:
+    items = [
+        _format_metric(key, m_label, m_icon, doc.metadata[key])
+        for key, (m_label, m_icon) in COUNTS.items()
+        if doc.metadata.get(key) is not None and doc.metadata.get(key) != ""
+    ]
+    if doc.platform == "github" and doc.metadata.get("topics"):
+        items.extend(f"<span class='topic-tag'>#{escape(str(t))}</span>" for t in doc.metadata["topics"][:4])
+    items = [item for item in items if item]
+    return f"<aside class='metrics-bar'>{''.join(items)}</aside>" if items else ""
+
+
+def _byline_str(doc) -> list[str]:
+    parts = []
+    if doc.published_at:
+        parts.append(str(doc.published_at)[:16].replace("T", " "))
+    if doc.metadata.get("part_title"):
+        parts.append(f"P{doc.metadata.get('part_index', 1)} · {doc.metadata['part_title']}")
+    if doc.floor_target:
+        parts.append("指定楼层")
+    return parts
+
+
+def _render_gallery_dots(total_images: int) -> str:
+    if total_images <= 1:
+        return ""
+    dots = ["<span class='dot-item active'></span>"] + ["<span class='dot-item'></span>"] * (
+        min(total_images, 9) - 1
+    )
+    return f"<div class='gallery-dots'>{''.join(dots)}</div>"
+
+
+def _render_block(block, *, inside_body: bool = True) -> str:
     if block.image:
         encoded = base64.b64encode(block.image).decode()
         img_tag = f'<img src="data:image/jpeg;base64,{encoded}" alt="">'
@@ -371,20 +433,32 @@ def _render_block(block, skin: dict[str, str]) -> str:
             return (
                 "<div class='video-cover'>"
                 + img_tag
-                + f"<span class='duration-badge'>▶ {escape(block.duration)}</span></div>"
+                + f"<span class='duration-badge'>{icon('play', 12)}<span>{escape(block.duration)}</span></span></div>"
             )
-        return img_tag
+        if block.is_hero:
+            badge = (
+                f"<span class='gallery-badge'>{icon('images', 12)}<span>1 / {block.total_images}</span></span>"
+                if block.total_images > 1
+                else ""
+            )
+            dots = _render_gallery_dots(block.total_images)
+            return f"<div class='hero-media'>{img_tag}{badge}{dots}</div>"
+        return f"<figure class='inline-media'>{img_tag}</figure>"
     if block.kind == "markdown":
         return f"<div class='md-body'>{render_markdown(block.text)}</div>"
     if block.kind == "callout":
-        head = f"<div class='block-title'>{escape(block.title)}</div>" if block.title else ""
+        head = (
+            f"<div class='block-title'>{icon('sparkles', 14)}<span>{escape(block.title)}</span></div>"
+            if block.title
+            else ""
+        )
         lines = []
         for line in block.text.splitlines():
             match = re.match(r"^\[([0-9:]+)\]\s*(.+)$", line.strip())
             if match:
                 lines.append(
                     f"<div class='ts-row'><span class='ts'>{escape(match[1])}</span>"
-                    f"<span>{escape(match[2])}</span></div>"
+                    f"<span class='ts-text'>{escape(match[2])}</span></div>"
                 )
             elif line.strip():
                 lines.append(f"<p>{escape(line)}</p>")
@@ -393,10 +467,10 @@ def _render_block(block, skin: dict[str, str]) -> str:
         head = f"<div class='quote-head'>{escape(block.title)}</div>" if block.title else ""
         return f"<section class='quote-card'>{head}<p>{escape(block.text)}</p></section>"
     if block.kind == "translation":
-        head = f"<div class='block-title'>{escape(block.title or '简中译文')}</div>"
+        head = f"<div class='block-title'>{icon('languages', 14)}<span>{escape(block.title or '简中译文')}</span></div>"
         return f"<section class='translation-box'>{head}<p>{escape(block.text)}</p></section>"
     if block.kind == "comments":
-        head = f"<div class='block-title'>{escape(block.title or '精选评论')}</div>"
+        head = f"<div class='block-title'>{icon('message_square', 14)}<span>{escape(block.title or '精选评论')}</span></div>"
         items = []
         for entry in [part.strip() for part in block.text.split("\n\n") if part.strip()]:
             if " · " in entry:
@@ -408,111 +482,174 @@ def _render_block(block, skin: dict[str, str]) -> str:
             else:
                 items.append(f"<div class='comment-item'><div class='c-body'>{escape(entry)}</div></div>")
         return f"<section class='comments-box'>{head}{''.join(items)}</section>"
-    return f"<p>{escape(block.text)}</p>"
+    return f"<p class='prose'>{escape(block.text)}</p>"
+
+
+def _author_bar(doc, *, show_avatar: bool = True, extra_tag: str = "") -> str:
+    author = escape(doc.author or "")
+    sub = escape(" · ".join(_byline_str(doc)))
+    if not author and not sub:
+        return ""
+    avatar = ""
+    if show_avatar and author:
+        initial = escape((doc.author or "").strip()[:1].upper())
+        avatar = f"<span class='avatar'>{initial}</span>"
+    badge = f"<span class='up-badge'>{escape(extra_tag)}</span>" if extra_tag else ""
+    name_line = f"<div class='author-name'>{badge}<span>{author}</span></div>" if author else ""
+    sub_line = f"<div class='author-sub'>{sub}</div>" if sub else ""
+    return f"<div class='byline'>{avatar}<div class='author-meta'>{name_line}{sub_line}</div></div>"
 
 
 def card(doc, blocks, number, total, variant, *, truncated=False, theme="platform"):
     label = LABELS.get(doc.platform, doc.platform)
+    mode = LAYOUT_MODES.get(doc.platform, "article")
+    if doc.platform == "bilibili" and doc.metadata.get("kind") == "dynamic":
+        mode = "social"
+    elif doc.platform == "bilibili" and doc.metadata.get("kind") == "cv":
+        mode = "article"
+
     skin = _resolve_skin(doc.platform, theme)
     accent = skin["accent"]
-    icon_svg = PLATFORM_SVGS.get(doc.platform, "")
-    title = escape(doc.title or label)
+    plat_svg = platform_icon(doc.platform, 16)
+    title = escape(doc.title or "")
 
-    content = [_render_block(block, skin) for block in blocks]
+    top_hero_html = ""
+    body_blocks = list(blocks)
+    if number == 1 and mode == "gallery" and body_blocks and body_blocks[0].is_hero:
+        top_hero_html = _render_block(body_blocks.pop(0), inside_body=False)
+
+    main_blocks = [b for b in body_blocks if b.kind != "comments"]
+    comment_blocks = [b for b in body_blocks if b.kind == "comments"]
+    main_html = [_render_block(block) for block in main_blocks]
+    comment_html = [_render_block(block) for block in comment_blocks]
     if truncated:
-        content.append("<p class='meta'>已达到卡片页数上限，完整内容见原链接。</p>")
+        main_html.append("<p class='meta'>已达到卡片页数上限，完整内容见原链接。</p>")
 
+    metrics = _metrics_html(doc) if number == 1 else ""
     if number == 1:
-        byline_items = [doc.author, str(doc.published_at)[:19].replace("T", " ") if doc.published_at else ""]
-        if doc.metadata.get("part_title"):
-            byline_items.append(f"P{doc.metadata.get('part_index', 1)} · {doc.metadata['part_title']}")
-        if doc.floor_target:
-            byline_items.append("指定楼层")
-        byline = " · ".join(filter(None, byline_items))
-        avatar = ""
-        if doc.platform in {"weibo", "x_twitter", "coolapk", "xiaohongshu", "xiaoheihe"} and doc.author:
-            initial = escape(doc.author.strip()[:1].upper())
-            avatar = f"<span class='avatar'>{initial}</span>"
-        metrics_list = [
-            _format_metric(key, m_label, doc.metadata[key])
-            for key, m_label in COUNTS.items()
-            if doc.metadata.get(key) is not None and doc.metadata.get(key) != ""
-        ]
-        if doc.platform == "github" and doc.metadata.get("topics"):
-            metrics_list.extend(
-                f"<span class='topic-tag'>#{escape(str(t))}</span>" for t in doc.metadata["topics"][:4]
-            )
-        metrics_html = f"<aside class='meta'>{''.join(metrics_list)}</aside>" if metrics_list else ""
-        header_html = (
-            f"<div class='head-row'><div class='brand'>{icon_svg}<span>{escape(label)}</span></div>"
+        brand_bar = (
+            f"<div class='head-row'><div class='brand'>{plat_svg}<span>{escape(label)}</span></div>"
             f"{_status_pill(doc)}</div>"
-            f"<h1 class='{'mono' if doc.platform == 'github' else ''}'>{title}</h1>"
-            f"<div class='byline'>{avatar}<span class='meta'>{escape(byline)}</span></div>"
-            f"{metrics_html}"
         )
+        if mode == "gallery":
+            title_html = f"<h1>{title}</h1>" if title else ""
+            header_html = (
+                f"{brand_bar}{top_hero_html}"
+                f"<div class='card-body-head'>{_author_bar(doc, show_avatar=True)}{title_html}</div>"
+            )
+            body_html = "".join(main_html) + metrics + "".join(comment_html)
+        elif mode == "social":
+            author_bar = _author_bar(doc, show_avatar=True)
+            title_html = f"<h2>{title}</h2>" if title else ""
+            header_html = f"{brand_bar}{author_bar}{title_html}"
+            body_html = "".join(main_html) + metrics + "".join(comment_html)
+        elif mode == "video":
+            video_cover_html = ""
+            if main_html and main_blocks and main_blocks[0].image and main_blocks[0].duration:
+                video_cover_html = main_html.pop(0)
+            title_html = f"<h1>{title or escape(label)}</h1>"
+            up_bar = _author_bar(doc, show_avatar=True, extra_tag="UP" if doc.platform == "bilibili" else "")
+            header_html = f"{brand_bar}{video_cover_html}{title_html}{up_bar}{metrics}"
+            body_html = "".join(main_html) + "".join(comment_html)
+        elif mode == "github":
+            title_html = f"<h1 class='mono'>{title or escape(label)}</h1>"
+            header_html = f"{brand_bar}{title_html}{_author_bar(doc, show_avatar=False)}{metrics}"
+            body_html = "".join(main_html) + "".join(comment_html)
+        else:
+            title_html = f"<h1>{title or escape(label)}</h1>"
+            header_html = f"{brand_bar}{title_html}{_author_bar(doc, show_avatar=False)}{metrics}"
+            body_html = "".join(main_html) + "".join(comment_html)
     else:
-        short_title = escape((doc.title or label)[:46])
+        short_title = escape((doc.title or label)[:38])
         header_html = (
-            f"<div class='cont-head'><span class='brand'>{icon_svg}<span>{escape(label)}</span></span>"
+            f"<div class='cont-head'><span class='brand'>{plat_svg}<span>{escape(label)}</span></span>"
             f"<span class='cont-title'>{short_title}</span></div>"
         )
+        body_html = "".join(main_html) + "".join(comment_html)
 
-    code_bg = "#21262d" if theme == "dark" else "#f0f2f5"
+    host = urlsplit(doc.canonical_url or doc.url).netloc or label
+    footer_right = f"<span>{number} / {total}</span>" if total > 1 else f"<span>{escape(label)}</span>"
+    code_bg = "#21262d" if theme == "dark" else "#f3f5f8"
+
     return f"""<!doctype html><html lang='zh-CN'><meta charset='utf-8'><style>
 * {{box-sizing:border-box}}
-body {{margin:0;padding:22px;background:{skin["bg"]};color:{skin["text"]};
-  font:22px/{skin["font_scale"]} "PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","WenQuanYi Zen Hei","Microsoft YaHei",sans-serif}}
+body {{margin:0;padding:16px;background:{skin["bg"]};color:{skin["text"]};
+  font:16px/{skin["font_scale"]} "WenQuanYi Zen Hei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased}}
 main {{background:{skin["card"]};border-radius:{skin["radius"]};border:1px solid {skin["border"]};
-  border-top:6px solid {accent};padding:28px 34px 20px;overflow-wrap:anywhere;box-shadow:0 4px 14px rgba(0,0,0,0.06)}}
-.head-row,.cont-head {{display:flex;align-items:center;justify-content:space-between;gap:12px}}
-.brand {{display:inline-flex;align-items:center;gap:7px;color:{accent};font-size:16px;font-weight:700}}
+  padding:20px 22px 16px;overflow-wrap:anywhere;box-shadow:0 8px 24px rgba(15,23,42,0.06);
+  position:relative;overflow:hidden}}
+main::before {{content:"";position:absolute;top:0;left:0;right:0;height:4px;
+  background:linear-gradient(90deg,{accent},{skin["secondary"]})}}
+.head-row,.cont-head {{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}}
+.brand {{display:inline-flex;align-items:center;gap:6px;color:{accent};font-size:13px;font-weight:700;letter-spacing:0.2px}}
+.plat-svg,.lucide {{flex-shrink:0;vertical-align:middle}}
 .cont-head {{padding-bottom:10px;border-bottom:1px solid {skin["border"]};margin-bottom:14px}}
-.cont-title {{color:{skin["muted"]};font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
-h1 {{font-size:29px;line-height:1.32;margin:8px 0 10px;font-weight:700}}
-h1.mono {{font-family:"JetBrains Mono","WenQuanYi Zen Hei Mono",ui-monospace,monospace;font-size:26px}}
-.byline {{display:flex;align-items:center;gap:10px;margin-bottom:6px}}
-.avatar {{width:30px;height:30px;border-radius:50%;background:{accent};color:#fff;
-  display:inline-flex;align-items:center;justify-content:center;font-size:15px;font-weight:700;flex-shrink:0}}
-.meta {{color:{skin["muted"]};font-size:16px}}
-aside.meta {{display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px 0 14px;padding:8px 12px;
-  background:{skin["soft"]};border-radius:10px}}
-.metric {{display:inline-flex;align-items:center;gap:4px}}
-.dot {{width:9px;height:9px;border-radius:50%;display:inline-block}}
-.topic-tag {{color:{accent};font-size:14px}}
-.pill {{padding:2px 10px;border-radius:999px;font-size:14px;font-weight:600;background:{skin["soft"]};color:{accent};border:1px solid {skin["border"]}}}
+.cont-title {{color:{skin["muted"]};font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+h1 {{font-size:21px;line-height:1.38;margin:4px 0 10px;font-weight:700;letter-spacing:-0.1px}}
+h1.mono {{font-family:"WenQuanYi Zen Hei Mono","JetBrains Mono",ui-monospace,monospace;font-size:19px}}
+h2 {{font-size:18px;line-height:1.4;margin:8px 0 8px;font-weight:700}}
+.byline {{display:flex;align-items:center;gap:10px;margin:8px 0 10px}}
+.avatar {{width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,{accent},{skin["secondary"]});color:#fff;
+  display:inline-flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;flex-shrink:0}}
+.author-meta {{min-width:0;display:flex;flex-direction:column;gap:1px}}
+.author-name {{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:700;color:{skin["text"]}}}
+.author-sub {{font-size:12px;color:{skin["muted"]}}}
+.up-badge {{display:inline-block;padding:0 5px;border-radius:4px;font-size:10px;font-weight:700;
+  color:{accent};border:1px solid {accent};line-height:1.45}}
+.meta {{color:{skin["muted"]};font-size:13px}}
+.metrics-bar {{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:10px 0 14px;
+  padding:9px 12px;background:{skin["soft"]};border-radius:12px;border:1px solid {skin["border"]}}}
+.metric {{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;color:{skin["muted"]}}}
+.metric b {{color:{skin["text"]};font-weight:700}}
+.m-lbl {{color:{skin["muted"]};font-size:12px}}
+.dot {{width:8px;height:8px;border-radius:50%;display:inline-block}}
+.topic-tag {{color:{accent};font-size:12px;font-weight:600}}
+.pill {{padding:2px 9px;border-radius:999px;font-size:12px;font-weight:600;background:{skin["soft"]};color:{accent};border:1px solid {skin["border"]}}}
 .pill-green {{background:#dafbe1;color:#1a7f37;border-color:#aceebb}}
 .pill-purple {{background:#fbefff;color:#8250df;border-color:#d8b9ff}}
 .pill-red {{background:#ffebe9;color:#cf222e;border-color:#ffcecb}}
 .pill-blue {{background:#ddf4ff;color:#0969da;border-color:#9cd7ff}}
-p {{margin:12px 0;white-space:pre-wrap}}
-img {{display:block;max-width:100%;max-height:900px;object-fit:contain;margin:14px auto;border-radius:10px}}
-.video-cover {{position:relative;margin:12px 0 16px}}
-.video-cover img {{width:100%;aspect-ratio:16/9;object-fit:cover;margin:0;border-radius:12px}}
-.duration-badge {{position:absolute;right:12px;bottom:12px;background:rgba(0,0,0,0.74);color:#fff;
-  padding:3px 10px;border-radius:8px;font-size:15px;font-weight:600;letter-spacing:0.4px}}
+p.prose,p {{margin:10px 0;white-space:pre-wrap;word-break:break-word}}
+.inline-media {{margin:12px 0}}
+.inline-media img,img {{display:block;max-width:100%;max-height:760px;object-fit:contain;margin:0 auto;border-radius:12px}}
+.hero-media {{position:relative;margin:4px -22px 14px;background:{skin["soft"]};overflow:hidden}}
+.hero-media img {{width:100%;max-height:580px;object-fit:cover;margin:0;border-radius:0}}
+.gallery-badge {{position:absolute;top:10px;right:12px;display:inline-flex;align-items:center;gap:4px;
+  background:rgba(15,23,42,0.68);color:#fff;padding:3px 9px;border-radius:999px;font-size:12px;font-weight:600}}
+.gallery-dots {{position:absolute;left:0;right:0;bottom:10px;display:flex;justify-content:center;gap:5px}}
+.dot-item {{width:6px;height:6px;border-radius:50%;background:rgba(255,255,255,0.45)}}
+.dot-item.active {{width:14px;border-radius:999px;background:#fff}}
+.card-body-head {{margin-bottom:6px}}
+.video-cover {{position:relative;margin:4px 0 12px;border-radius:14px;overflow:hidden;border:1px solid {skin["border"]}}}
+.video-cover img {{width:100%;aspect-ratio:16/9;object-fit:cover;margin:0;border-radius:0}}
+.duration-badge {{position:absolute;right:10px;bottom:10px;display:inline-flex;align-items:center;gap:4px;
+  background:rgba(0,0,0,0.74);color:#fff;padding:3px 9px;border-radius:8px;font-size:12px;font-weight:600}}
 .md-body h3,.md-body h4 {{margin:16px 0 8px;line-height:1.35;color:{skin["text"]}}}
-.md-body h3 {{font-size:23px;border-bottom:1px solid {skin["border"]};padding-bottom:4px}}
-.md-body h4 {{font-size:21px}}
-.md-body ul {{margin:10px 0;padding-left:24px}}
-.md-body li {{margin:5px 0}}
-.md-body blockquote {{margin:12px 0;padding:6px 14px;border-left:4px solid {accent};color:{skin["muted"]};background:{skin["soft"]};border-radius:0 8px 8px 0}}
-.md-body code,code {{font-family:"JetBrains Mono","WenQuanYi Zen Hei Mono",ui-monospace,monospace;font-size:18px;
-  background:{code_bg};padding:1px 6px;border-radius:6px}}
-.md-body pre {{background:{code_bg};padding:12px 14px;border-radius:10px;overflow-x:auto;white-space:pre-wrap;margin:12px 0;border:1px solid {skin["border"]}}}
-.md-body pre code {{background:none;padding:0;font-size:17px}}
-.callout {{margin:14px 0;padding:14px 16px;background:{skin["soft"]};border-left:4px solid {accent};border-radius:10px}}
-.block-title {{font-size:16px;font-weight:700;color:{accent};margin-bottom:8px}}
-.ts-row {{display:flex;gap:10px;margin:7px 0;align-items:flex-start}}
-.ts {{font-family:"JetBrains Mono","WenQuanYi Zen Hei Mono",ui-monospace,monospace;font-size:14px;
-  background:{accent};color:#fff;padding:1px 7px;border-radius:6px;flex-shrink:0;margin-top:4px}}
-.quote-card {{margin:14px 0;padding:12px 16px;border:1px solid {skin["border"]};border-left:4px solid {skin["secondary"]};
+.md-body h3 {{font-size:18px;border-bottom:1px solid {skin["border"]};padding-bottom:4px}}
+.md-body h4 {{font-size:16.5px}}
+.md-body ul {{margin:8px 0;padding-left:20px}}
+.md-body li {{margin:4px 0}}
+.md-body blockquote {{margin:10px 0;padding:8px 12px;border-left:3px solid {accent};color:{skin["muted"]};background:{skin["soft"]};border-radius:0 8px 8px 0}}
+.md-body code,code {{font-family:"WenQuanYi Zen Hei Mono","JetBrains Mono",ui-monospace,monospace;font-size:13.5px;
+  background:{code_bg};padding:1px 5px;border-radius:5px}}
+.md-body pre {{background:{code_bg};padding:10px 12px;border-radius:10px;overflow-x:auto;white-space:pre-wrap;margin:10px 0;border:1px solid {skin["border"]}}}
+.md-body pre code {{background:none;padding:0;font-size:13px;line-height:1.55}}
+.callout {{margin:12px 0;padding:12px 14px;background:{skin["soft"]};border-left:3.5px solid {accent};border-radius:12px}}
+.block-title {{display:flex;align-items:center;gap:6px;font-size:13.5px;font-weight:700;color:{accent};margin-bottom:8px}}
+.ts-row {{display:flex;gap:8px;margin:6px 0;align-items:flex-start}}
+.ts {{font-family:"WenQuanYi Zen Hei Mono","JetBrains Mono",ui-monospace,monospace;font-size:11.5px;
+  background:{accent};color:#fff;padding:1px 6px;border-radius:5px;flex-shrink:0;margin-top:3px}}
+.ts-text {{font-size:14.5px}}
+.quote-card {{margin:12px 0;padding:10px 14px;border:1px solid {skin["border"]};border-left:3.5px solid {skin["secondary"]};
   background:{skin["soft"]};border-radius:10px}}
-.quote-head {{font-size:16px;font-weight:700;color:{skin["muted"]};margin-bottom:6px}}
-.translation-box {{margin:14px 0;padding:12px 16px;border-top:1px dashed {skin["border"]};background:{skin["soft"]};border-radius:10px}}
-.comments-box {{margin:16px 0 6px;padding:14px 16px;background:{skin["soft"]};border-radius:12px;border:1px solid {skin["border"]}}}
-.comment-item {{padding:8px 0;border-bottom:1px solid {skin["border"]}}}
+.quote-head {{font-size:13px;font-weight:700;color:{skin["muted"]};margin-bottom:4px}}
+.translation-box {{margin:12px 0;padding:10px 14px;border-top:1px dashed {skin["border"]};background:{skin["soft"]};border-radius:10px}}
+.comments-box {{margin:14px 0 4px;padding:12px 14px;background:{skin["soft"]};border-radius:12px;border:1px solid {skin["border"]}}}
+.comment-item {{padding:7px 0;border-bottom:1px solid {skin["border"]}}}
 .comment-item:last-child {{border-bottom:none;padding-bottom:0}}
-.c-author {{font-size:16px;font-weight:700;color:{accent}}}
-.c-body {{font-size:19px;margin-top:2px;white-space:pre-wrap}}
-footer {{border-top:1px solid {skin["border"]};padding-top:9px;margin-top:18px;display:flex;justify-content:space-between;color:{skin["muted"]};font-size:15px}}
-</style><main>{header_html}{"".join(content)}<footer><span>{escape(variant)}</span><span>{number} / {total}</span></footer></main></html>"""
+.c-author {{font-size:13px;font-weight:700;color:{accent}}}
+.c-body {{font-size:14.5px;margin-top:2px;white-space:pre-wrap;line-height:1.58}}
+footer {{border-top:1px solid {skin["border"]};padding-top:10px;margin-top:16px;display:flex;justify-content:space-between;align-items:center;color:{skin["muted"]};font-size:12px}}
+.footer-domain {{display:inline-flex;align-items:center;gap:5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
+</style><main>{header_html}{body_html}<footer><span class='footer-domain'>{icon("link", 12)}<span>{escape(host)}</span></span>{footer_right}</footer></main></html>"""

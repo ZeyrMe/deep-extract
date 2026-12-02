@@ -18,18 +18,19 @@ def _is_uniform_row(line: Image.Image, ref_rgb: tuple[int, int, int]) -> bool:
     )
 
 
-def split_tall(raw):
+def split_tall(raw, *, max_height: int = 10000):
     with Image.open(io.BytesIO(raw)) as original:
-        if original.height <= 4000:
+        if original.height <= max_height:
             return [raw]
         image = original.convert("RGB")
     sample = image.resize((max(12, image.width // 12), image.height))
     outer_bg = image.getpixel((4, 4))
     text_fill = "#e6edf3" if sum(outer_bg) < 380 else "#253243"
+    step = max(800, max_height - 300)
     output = []
     top = 0
     while top < image.height:
-        bottom = min(top + 3700, image.height)
+        bottom = min(top + step, image.height)
         if bottom < image.height:
             for row in range(bottom, max(top + 800, bottom - 700), -3):
                 line = sample.crop((2, row, sample.width - 2, row + 1))
@@ -50,11 +51,11 @@ def split_tall(raw):
     return result
 
 
-async def render_cards(plugin, doc, blocks, variant, max_pages, *, theme=None):
+async def render_cards(plugin, doc, blocks, variant, max_pages, *, theme=None, single_long: bool = True):
     selected_theme = theme or getattr(
         getattr(getattr(plugin, "config", None), "bot", None), "card_theme", "platform"
     )
-    pages, truncated = paginate(blocks, max_pages)
+    pages, truncated = ([list(blocks)], False) if single_long else paginate(blocks, max_pages)
     rendered = []
     try:
         async with asyncio.timeout(45):
@@ -68,14 +69,14 @@ async def render_cards(plugin, doc, blocks, variant, max_pages, *, theme=None):
                     truncated=truncated and index == len(pages),
                     theme=selected_theme,
                 )
-                key = f"{doc.doc_id}_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
+                key = f"{doc.doc_id}_v2_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
                 raw = await asyncio.to_thread(plugin.cache.read, "cards", key, "png")
                 if not raw:
                     response = await plugin.ctx.render.html2png(
                         html,
-                        viewport={"width": 760, "height": 1400},
-                        device_scale_factor=1.5,
-                        render_timeout_ms=12000,
+                        viewport={"width": 520, "height": 200},
+                        device_scale_factor=2.0,
+                        render_timeout_ms=15000,
                         allow_network=False,
                     )
                     raw = base64.b64decode(response["image_base64"], validate=True)

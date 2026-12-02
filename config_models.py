@@ -22,107 +22,104 @@ def _expand_platforms(values):
 
 
 class ContentKinds(PluginConfigBase):
-    """精细控制各平台具体识别哪些内容形态，例如裸 AV/BV 号、B 站官方 AI 视频总结与论坛楼层定位。"""
+    """控制各平台具体解析哪些类型的内容（如独立 BV 号、AI 视频要点或评论区）。"""
 
-    __ui_label__ = "细分内容开关"
+    __ui_label__ = "内容识别范围"
     __ui_icon__ = "sliders"
     __ui_order__ = 30
 
     bilibili_video: bool = Field(
         True,
-        description="提取哔哩哔哩普通视频链接与分 P 信息。",
+        description="识别并解析 B 站视频链接与分 P 信息。",
         json_schema_extra={"label": "B站视频链接"},
     )
     bilibili_bare_bv: bool = Field(
         True,
-        description="识别消息里单独出现的 BV 号（不带完整网址）。",
+        description="识别聊天里单独提到的 BV 号（不带完整链接）。",
         json_schema_extra={
             "label": "B站裸BV号",
-            "hint": "关闭后只识别完整 B 站网址，减少普通聊天里提及 BV 号时的误触发。",
+            "hint": "关闭后只识别完整 B 站网址，减少闲聊提到 BV 号时的误触发。",
         },
     )
     bilibili_bare_av: bool = Field(
         True,
-        description="识别消息里单独出现的 AV 号（例如 av170001）。",
-        json_schema_extra={
-            "label": "B站裸AV号",
-            "hint": "关闭后只识别完整 B 站网址。",
-        },
+        description="识别聊天里单独提到的 AV 号。",
+        json_schema_extra={"label": "B站裸AV号", "hidden": True},
     )
     bilibili_cv: bool = Field(
         True,
-        description="提取哔哩哔哩专栏文章链接与裸 CV 号。",
-        json_schema_extra={"label": "B站专栏CV"},
+        description="识别并解析 B 站专栏文章。",
+        json_schema_extra={"label": "B站专栏文章"},
     )
     bilibili_dynamic: bool = Field(
         True,
-        description="提取哔哩哔哩动态与图文 opus 链接。",
+        description="识别并解析 B 站动态与图文内容。",
         json_schema_extra={"label": "B站动态图文"},
     )
     bilibili_bangumi: bool = Field(
         True,
-        description="提取哔哩哔哩番剧与剧集分享链接。",
+        description="识别并解析 B 站番剧和剧集分享。",
         json_schema_extra={"label": "B站番剧页面"},
     )
     bilibili_ai_summary: bool = Field(
         True,
-        description="提取 B 站视频时优先获取官方 AI 视频总结与章节要点。",
+        description="解析 B 站视频时优先读取官方 AI 视频要点。",
         json_schema_extra={
             "label": "B站AI视频总结",
-            "hint": "部分视频需要登录态才能读取官方 AI 总结；取不到时会自动降级到字幕或简介。",
+            "hint": "部分视频需要登录 Cookie 才能拿到官方 AI 要点，拿不到会自动退回字幕或简介。",
         },
     )
     bilibili_subtitle: bool = Field(
         True,
-        description="官方 AI 总结不可用时，尝试获取视频自动或 CC 字幕。",
-        json_schema_extra={"label": "B站字幕回退"},
+        description="拿不到官方 AI 总结时，尝试读取视频字幕。",
+        json_schema_extra={"label": "B站字幕补充"},
     )
     github_repo: bool = Field(
         True,
-        description="提取 GitHub 公开仓库简介、Star/协议信息与 README。",
+        description="解析 GitHub 公开仓库简介、Star 数与说明文档。",
         json_schema_extra={"label": "GitHub仓库"},
     )
     github_issue_pr: bool = Field(
         True,
-        description="提取 GitHub Issue 与 Pull Request 的正文及状态。",
+        description="解析 GitHub 议题（Issue）与合并请求（PR）。",
         json_schema_extra={"label": "Issue与PR"},
     )
     github_release: bool = Field(
         True,
-        description="提取 GitHub Release 版本说明与发布信息。",
+        description="解析 GitHub 版本发布说明。",
         json_schema_extra={"label": "Release发布"},
     )
     github_list: bool = Field(
         True,
-        description="提取 Issues、PRs 或 Releases 列表页的近期概览。",
-        json_schema_extra={"label": "GitHub列表页"},
+        description="解析 GitHub 列表页概览。",
+        json_schema_extra={"label": "GitHub列表页", "hidden": True},
     )
     github_floor: bool = Field(
         True,
-        description="遇到带评论锚点的 Issue/PR 链接时只提取对应那一楼。",
-        json_schema_extra={"label": "GitHub楼层"},
+        description="带评论锚点的 Issue/PR 只读对应那一楼。",
+        json_schema_extra={"label": "GitHub楼层", "hidden": True},
     )
     comments: bool = Field(
         True,
-        description="提取帖子或视频下方的公开精选评论。",
+        description="附带提取帖子或视频下方的公开精选评论。",
         json_schema_extra={"label": "公开精选评论"},
     )
     quote_repost: bool = Field(
         True,
-        description="提取微博与 X 的嵌套转发或引用原帖正文。",
+        description="提取微博与 X 里被转发或引用的原帖正文。",
         json_schema_extra={"label": "转发与引用帖"},
     )
     floor_anchor: bool = Field(
         True,
-        description="遇到带楼层或评论定位参数的链接时，优先精准定位对应楼层。",
-        json_schema_extra={"label": "论坛楼层锚点"},
+        description="带楼层定位参数时精准定位对应楼层。",
+        json_schema_extra={"label": "论坛楼层锚点", "hidden": True},
     )
 
 
 class Limits(PluginConfigBase):
-    """控制同群去重、请求频率、故障熔断与本地磁盘缓存上限，防止刷屏与高频风控。"""
+    """控制同群防刷屏冷却和本地缓存保留时长。"""
 
-    __ui_label__ = "限流与缓存"
+    __ui_label__ = "防刷屏与缓存"
     __ui_icon__ = "shield"
     __ui_order__ = 50
 
@@ -130,296 +127,287 @@ class Limits(PluginConfigBase):
         180,
         ge=0,
         le=3600,
-        description="同一个群里发过的相同链接在多长时间内不再重复解析。",
+        description="同一个群里发过相同链接后，多久内不再重复发卡片。",
         json_schema_extra={
-            "label": "群内去重时间",
-            "hint": "单位：秒（默认 180 秒 = 3 分钟）。BV/AV、微博桌面端与手机端链接会自动归一化去重。",
+            "label": "同链接去重时间",
+            "hint": "单位：秒（默认 180 秒 = 3 分钟）。同内容的不同短链也会自动识别去重。",
         },
     )
     cooldown_seconds: float = Field(
         5,
         ge=0,
         le=60,
-        description="同一个 QQ 群连续触发自动发卡片的最小间隔时间。",
+        description="同一个群连续触发自动发卡片的最短间隔。",
         json_schema_extra={
-            "label": "自动发卡冷却",
-            "hint": "单位：秒（默认 5 秒），防止群友连续甩链接时在群里刷屏。",
+            "label": "群内发卡冷却",
+            "hint": "单位：秒（默认 5 秒），防止连续甩链接时刷屏。",
         },
     )
     interval_seconds: float = Field(
         1.5,
         ge=0,
         le=10,
-        description="连续向同一内容平台发起抓取请求之间的最小等待间隔。",
-        json_schema_extra={
-            "label": "同平台请求间隔",
-            "hint": "单位：秒（默认 1.5 秒），设太小容易触发平台频率限制。",
-        },
+        description="同一平台连续请求最小间隔",
+        json_schema_extra={"label": "请求间隔", "hidden": True},
     )
     circuit_seconds: int = Field(
         600,
         ge=10,
         le=7200,
-        description="某个数据源连续失败三次后暂时跳过它的时间。",
-        json_schema_extra={
-            "label": "故障源冷却时间",
-            "hint": "单位：秒（默认 600 秒 = 10 分钟），期间优先尝试排在后面的备用源。",
-        },
+        description="连续失败三次后跳过故障源的时长",
+        json_schema_extra={"label": "故障跳过时长", "hidden": True},
     )
     max_links: int = Field(
         2,
         ge=1,
         le=5,
-        description="同一条群消息里最多同时自动提取几个链接。",
-        json_schema_extra={
-            "label": "单条最多解析",
-            "hint": "单位：个（默认 2 个），防止单条消息塞满大量链接拖慢群聊。",
-        },
+        description="单条消息最多同时解析的链接数",
+        json_schema_extra={"label": "单条最多解析", "hidden": True},
     )
     max_parallel: int = Field(
         4,
         ge=1,
         le=12,
-        description="插件后台同时提取链接的最大并发任务数。",
-        json_schema_extra={
-            "label": "同时抓取并发",
-            "hint": "单位：个（默认 4 个），一般保持默认即可。",
-        },
+        description="后台同时抓链接的并发数",
+        json_schema_extra={"label": "抓取并发数", "hidden": True},
     )
     timeout_seconds: int = Field(
         18,
         ge=4,
         le=60,
-        description="包含排队等待在内的单次网络请求最长耗时上限。",
-        json_schema_extra={
-            "label": "单次网络预算",
-            "hint": "单位：秒（默认 18 秒），若网络较慢可适当调大。",
-        },
+        description="单次抓取总限时（秒）",
+        json_schema_extra={"label": "网络超时秒数", "hidden": True},
     )
     cache_minutes: int = Field(
         60,
         ge=1,
         le=1440,
-        description="提取过的链接正文、卡片和媒体在本地磁盘缓存多久。",
+        description="解析后的正文、图卡和图片在本地缓存保留多久。",
         json_schema_extra={
             "label": "缓存保留时长",
-            "hint": "单位：分钟（默认 60 分钟）。到期自动清理，也可在控制台手动清空。",
+            "hint": "单位：分钟（默认 60 分钟）。到期自动清理。",
         },
     )
     cache_megabytes: int = Field(
         500,
         ge=5,
         le=4000,
-        description="本地深读磁盘缓存允许占用的最大空间。",
-        json_schema_extra={
-            "label": "磁盘缓存上限",
-            "hint": "单位：MB（默认 500 MB），超出上限按最久未使用自动淘汰。",
-        },
+        description="本地缓存最多占用多少 MB 磁盘空间",
+        json_schema_extra={"label": "缓存空间上限", "hidden": True},
     )
 
 
 class ModelOptions(PluginConfigBase):
-    """配置供麦麦对话模型阅读的长文概括阈值、翻页大小，以及纯图帖自动识图策略。"""
+    """只影响麦麦聊天时自己读链接看到的内容，不改变发给群友的图卡样式。"""
 
-    __ui_label__ = "模型与识图"
+    __ui_label__ = "麦麦阅读（给模型看）"
     __ui_icon__ = "sparkles"
     __ui_order__ = 40
 
     summarize: bool = Field(
         True,
-        description="提取给对话模型看的文章超过阈值时，先自动提炼要点再返回。",
+        description="麦麦自己查超长文章时，先自动提炼要点再交给对话模型。",
         json_schema_extra={
             "label": "超长文自动总结",
-            "hint": "关闭后会直接截断返回前段，模型仍可通过精读工具按页或关键词查看全文。",
+            "hint": "仅用于麦麦聊天阅读，不影响群聊长图；关闭后会截断返回前段，麦麦仍可按页追读。",
         },
     )
     llm_summary_threshold: int = Field(
         2500,
         ge=200,
         le=12000,
-        description="给对话模型阅读时，正文超过多少字触发自动提炼概括。",
+        description="给麦麦读的正文超过多少字触发自动提炼。",
         json_schema_extra={
-            "label": "模型摘要阈值",
-            "hint": "单位：字（默认 2500 字）。未超出该字数时把完整正文交给对话模型。",
+            "label": "模型阅读摘要阈值",
+            "hint": "单位：字（默认 2500 字）。未超出时直接把完整文字交给麦麦。",
         },
     )
     page_chars: int = Field(
         2500,
         ge=200,
         le=12000,
-        description="对话模型逐页精读长文章时，每一页切分的字数大小。",
-        json_schema_extra={
-            "label": "精读每页字数",
-            "hint": "单位：字（默认 2500 字）。",
-        },
+        description="模型逐页精读长文时每页字数",
+        json_schema_extra={"label": "精读每页字数", "hidden": True},
     )
     auto_image_grid: bool = Field(
         False,
-        description="遇到几乎没字只有配图的帖子时，自动拼成九宫格调用识图模型理解图片内容。",
+        description="遇到几乎没字的纯图帖时，自动拼图让麦麦识图理解图片内容。",
         json_schema_extra={
             "label": "纯图帖自动识图",
-            "hint": "默认关闭以节省多模态额度；关闭时模型仍可按需主动查看指定编号的图片。",
+            "hint": "默认关闭以省识图额度；关闭时麦麦仍可按需查看某一张图。",
         },
     )
     vision_model: str = Field(
         "",
-        description="执行九宫格或单图精看时指定的模型任务名，留空使用宿主默认识图配置。",
+        description="识图使用的模型任务名，留空自动沿用宿主默认配置。",
         json_schema_extra={
             "label": "识图模型任务",
-            "placeholder": "填写 model_config.toml 中的任务名（如 vlm）；留空用宿主默认",
-            "hint": "一般留空即可，自动沿用宿主的图像识别任务。",
+            "placeholder": "一般留空即可；如需指定可填 model_config.toml 中的任务名",
+            "hint": "留空会自动跟随麦麦本体的识图模型配置。",
         },
     )
 
 
 class BotOptions(PluginConfigBase):
-    """决定群友直接甩一条链接或分享卡片到 QQ 群时，是否由机器人安静发一张排版好的解析图卡（不打扰聊天记忆）。"""
+    """控制群里直接甩链接时，由机器人安静发出手机长图卡片给群友看（不写入麦麦对话记忆）。"""
 
-    __ui_label__ = "群聊解析卡片"
+    __ui_label__ = "群聊卡片（给人看）"
     __ui_icon__ = "image"
     __ui_order__ = 10
 
     enabled: bool = Field(
         False,
-        description="在 QQ 群看到单纯发出来的链接、BV 号或分享卡时，安静回复一张排版图卡。",
+        description="群友单纯发一条链接、BV 号或分享卡时，安静回复手机长图卡片。",
         json_schema_extra={
             "label": "自动发解析卡片",
             "order": 1,
-            "hint": "默认关闭，避免装完就刷群；开启后只响应单纯分享消息，不会打断正常聊天，也不写进麦麦对话记忆。",
+            "hint": "开启后只在群友单纯甩链接时安静发图卡，不会打断正常聊天，也不写进麦麦记忆。",
         },
     )
     card_theme: Literal["platform", "minimal", "dark"] = Field(
         "platform",
-        description="群聊渲染图卡使用的配色与排版风格。",
+        description="群聊卡片使用的配色和界面风格。",
         json_schema_extra={
             "label": "卡片视觉风格",
             "order": 2,
             "enum_labels": {
-                "platform": "platform（跟随平台专属风格，如 B 站粉 / GitHub 灰）",
-                "minimal": "minimal（简洁纯白杂志风）",
-                "dark": "dark（深色护眼模式）",
+                "platform": "跟随平台原风格（推荐：B站/GitHub/小红书各自还原）",
+                "minimal": "简约浅色杂志风",
+                "dark": "深色护眼模式",
             },
-            "hint": "默认 platform 会让不同平台有各自的辨识度。",
+            "hint": "推荐选「跟随平台原风格」，不同平台会自动套用对应的专属排版和配色。",
         },
     )
-    layout: Literal["card_direct_attachments_forward", "all_direct", "all_forward"] = Field(
-        "card_direct_attachments_forward",
-        description="当卡片分页较多、附带多张原图或完整正文时如何发到群里。",
+    long_image: bool = Field(
+        True,
+        description="优先把整篇内容合成一张高清大长图发出，不在群里切成一堆碎片卡片。",
         json_schema_extra={
-            "label": "长图发送方式",
+            "label": "默认单张大长图",
             "order": 3,
-            "enum_labels": {
-                "card_direct_attachments_forward": "首张直发 + 余下合并转发（推荐：清爽不刷屏）",
-                "all_direct": "all_direct（全部图片逐张直发）",
-                "all_forward": "all_forward（全部打包进合并转发）",
-            },
-            "hint": "推荐默认方式：群友不用点开也能先看重点，后续页和高清配图折叠在一条转发里。",
+            "hint": "推荐保持开启：QQ 原生支持长图，手机点开一次滑到底，比切碎图更舒服。",
         },
     )
-    show_video_ai_summary: bool = Field(
-        True,
-        description="解析 B 站视频时，在群聊卡片里突出显示官方 AI 总结或字幕提炼要点。",
+    layout: Literal["all_direct", "card_direct_attachments_forward", "all_forward"] = Field(
+        "all_direct",
+        description="群里发送大长图以及小红书/微博等图文原图的方式。",
         json_schema_extra={
-            "label": "展示B站AI要点",
+            "label": "长图和原图发法",
             "order": 4,
-            "hint": "取不到官方 AI 总结与字幕时，会自动只保留视频封面、时长与简介。",
+            "enum_labels": {
+                "all_direct": "长图直发，原图逐张发（推荐）",
+                "card_direct_attachments_forward": "长图直发，原图折叠进合并转发",
+                "all_forward": "全部打包进合并转发",
+            },
+            "hint": "小红书、酷安、微博、X 等图文帖会在长图后再发原图；公众号、知乎等文章类不重复单发插图。",
         },
     )
-    translate: bool = Field(
-        False,
-        description="遇到英文、日文等外语帖子或推文时，在群聊卡片里自动附上简体中文翻译。",
+    max_send_images: int = Field(
+        9,
+        ge=0,
+        le=20,
+        description="小红书、酷安、微博、X 等图文帖在长图之外，最多发出几张原图。",
         json_schema_extra={
-            "label": "外文自动译成中文",
+            "label": "图文最多发原图",
             "order": 5,
-            "hint": "若镜像源本身已带译文（如 FxTwitter），会直接复用而不多花模型额度。",
-        },
-    )
-    enabled_platforms: list[str] = Field(
-        default_factory=list,
-        description="限定只对哪些平台自动发群聊卡片；留空则跟随已启用平台。",
-        json_schema_extra={
-            "label": "仅这些平台发卡片",
-            "order": 6,
-            "placeholder": "如 bilibili、github；留空表示所有已启用平台都发卡片",
-            "hint": "未填在这里的平台依然可供麦麦对话工具主动读取，只是不在群里自动发卡片。",
-        },
-    )
-    forward_full_text: bool = Field(
-        True,
-        description="长文章主卡片发出概括后，是否把完整正文长图一起放进合并转发。",
-        json_schema_extra={
-            "label": "折叠附带完整正文",
-            "order": 7,
-            "hint": "GitHub 仓库过长的 README 主页不会塞进转发，有需要的朋友点开转发即可看全文。",
-        },
-    )
-    card_summary_threshold: int = Field(
-        1000,
-        ge=150,
-        le=10000,
-        description="正文超过多少字后，群聊主卡片改发精简概括而不是直接铺全文。",
-        json_schema_extra={
-            "label": "长文改发概括阈值",
-            "order": 8,
-            "hint": "单位：字（默认 1000 字）。超阈值后先用摘要作主卡，原文按需放进转发。",
-        },
-    )
-    floor_summary_threshold: int = Field(
-        600,
-        ge=100,
-        le=10000,
-        description="论坛或 GitHub 单楼评论超过多少字后触发概括。",
-        json_schema_extra={
-            "label": "单楼层概括阈值",
-            "order": 9,
-            "hint": "单位：字（默认 600 字）。",
-        },
-    )
-    max_pages: int = Field(
-        12,
-        ge=1,
-        le=24,
-        description="每份卡片最多渲染切分出几页长图。",
-        json_schema_extra={
-            "label": "单次最多分页数",
-            "order": 10,
-            "hint": "单位：页（默认 12 页），避免几万字长文渲染过久。",
+            "hint": "填 0 则只发大长图不单独发原图；公众号、知乎等文章配图已嵌在长图里，不会额外刷原图。",
         },
     )
     video: bool = Field(
         False,
-        description="遇到包含 MP4 视频的动态时，是否下载并尝试以原生视频消息发到群里。",
+        description="B 站或短视频链接发完封面长图后，是否额外下载并发送原视频（体积较大建议按需开启）。",
         json_schema_extra={
-            "label": "附带转发短视频",
-            "order": 11,
-            "hint": "默认关闭；开启后以原生视频段发出（不占群文件），下载或发送失败会回退封面图和原链接。",
+            "label": "发送原视频",
+            "order": 6,
+            "hint": "默认关闭：先发带封面时长和 AI 要点的信息卡片；开启后会额外发送符合下方体积与时长上限的视频。",
         },
     )
     video_megabytes: int = Field(
         30,
         ge=1,
         le=50,
-        description="开启附带发视频后，允许下载发送的最大文件体积。",
+        description="开启「发送原视频」后允许下载发送的最大文件体积（MB）。",
         json_schema_extra={
             "label": "视频体积上限",
-            "order": 12,
+            "order": 7,
             "depends_on": "video",
             "depends_value": True,
-            "hint": "单位：MB（默认 30 MB），超出则回退封面与链接。",
+            "hint": "单位：MB（默认 30 MB），超过上限就不发视频文件。",
         },
     )
     video_seconds: int = Field(
         180,
         ge=1,
         le=600,
-        description="开启附带发视频后，允许发送的视频最长时长。",
+        description="开启「发送原视频」后允许发送的最大视频时长（秒）。",
         json_schema_extra={
             "label": "视频时长上限",
-            "order": 13,
+            "order": 8,
             "depends_on": "video",
             "depends_value": True,
-            "hint": "单位：秒（默认 180 秒 = 3 分钟），超时长会回退封面与链接。",
+            "hint": "单位：秒（默认 180 秒 = 3 分钟），超过时长就不发视频文件。",
         },
+    )
+    show_video_ai_summary: bool = Field(
+        True,
+        description="发 B 站视频卡片时，在封面下方展示官方 AI 总结与时间轴要点。",
+        json_schema_extra={
+            "label": "展示B站AI要点",
+            "order": 9,
+            "hint": "拿不到官方要点和字幕时，只展示封面、数据与简介。",
+        },
+    )
+    translate: bool = Field(
+        False,
+        description="遇到外语推文或文章时，在群聊卡片底部附上简体中文翻译。",
+        json_schema_extra={
+            "label": "外文自动译成中文",
+            "order": 10,
+            "hint": "源站自带译文时直接复用，不额外消耗模型。",
+        },
+    )
+    forward_full_text: bool = Field(
+        True,
+        description="超长文章主卡片先发精简要点后，是否同时把完整正文长图打包到合并转发里。",
+        json_schema_extra={
+            "label": "超长文附带全文",
+            "order": 11,
+            "hint": "仅当正文超过下方「长文改发概括阈值」时生效；GitHub 仓库简介页不触发此项。",
+        },
+    )
+    card_summary_threshold: int = Field(
+        1000,
+        ge=150,
+        le=10000,
+        description="给群友发长图卡片时，正文超过多少字先提炼要点再放主卡。",
+        json_schema_extra={
+            "label": "卡片长文概括阈值",
+            "order": 12,
+            "hint": "单位：字（默认 1000 字）。调大可直接发更长的全文图卡，不压缩正文。",
+        },
+    )
+    enabled_platforms: list[str] = Field(
+        default_factory=list,
+        description="只允许这些平台在群里自动发卡片；留空则按「平台与备用源」全部生效。",
+        json_schema_extra={
+            "label": "仅这些平台发卡片",
+            "order": 13,
+            "placeholder": "留空表示所有支持的平台都会发卡片；可填 bilibili、xiaohongshu 等",
+            "hint": "未填在这里的平台，麦麦聊天时依然能自己查询，只是不在群里自动发卡片。",
+        },
+    )
+    floor_summary_threshold: int = Field(
+        600,
+        ge=100,
+        le=10000,
+        description="单楼层长文概括阈值",
+        json_schema_extra={"label": "楼层概括阈值", "hidden": True},
+    )
+    max_pages: int = Field(
+        12,
+        ge=1,
+        le=24,
+        description="分页模式下最多切分几页卡片",
+        json_schema_extra={"label": "最大分页数", "hidden": True},
     )
 
     @field_validator("enabled_platforms", mode="before")
@@ -429,9 +417,9 @@ class BotOptions(PluginConfigBase):
 
 
 class Sources(PluginConfigBase):
-    """选择支持的网站平台、多源兜底顺位，以及可选的登录态环境变量或管理员私有解析侧车。"""
+    """选择开启哪些网站平台、多源故障切换顺序，以及可选登录环境变量。"""
 
-    __ui_label__ = "平台与镜像源"
+    __ui_label__ = "平台与备用源"
     __ui_icon__ = "globe"
     __ui_order__ = 20
 
@@ -451,131 +439,126 @@ class Sources(PluginConfigBase):
             "tieba",
             "douban",
         ],
-        description="允许识别和提取的内容平台代号列表；删掉某项即停用对应平台。",
+        description="总开关：允许识别和读取哪些网站平台，删掉不想要的即可停用。",
         json_schema_extra={
-            "label": "启用的平台",
-            "placeholder": "保留需要的平台代号，如 bilibili、github、x_twitter",
+            "label": "启用的平台列表",
+            "placeholder": "保留需要支持的平台代号",
             "hint": "支持：bilibili、github、xiaoheihe、coolapk、wechat、x_twitter、xiaohongshu、weibo、douyin、zhihu、nga、tieba、douban。",
         },
     )
     bilibili_sources: list[Literal["official", "vxbilibili", "external"]] = Field(
         default_factory=lambda: ["official", "vxbilibili", "external"],
-        description="哔哩哔哩提取源尝试顺序，排在前面的失败后自动切换下一个。",
+        description="B 站链接的抓取接口尝试顺序，前面的失败自动换下一个。",
         json_schema_extra={
-            "label": "B站提取源顺位",
+            "label": "B站抓取顺序",
             "enum_labels": {
-                "official": "official（B站官方公开接口，支持 AI 总结与字幕）",
-                "vxbilibili": "vxbilibili（VxBilibili 镜像兜底）",
-                "external": "external（管理员配置的外部解析侧车）",
+                "official": "B站官方接口（支持 AI 总结与字幕，推荐）",
+                "vxbilibili": "VxBilibili 备用镜像",
+                "external": "自建解析服务",
             },
-            "hint": "建议保留 official 在第一位。",
+            "hint": "保持默认即可。",
         },
     )
     bilibili_sessdata_env: str = Field(
         "",
-        description="可选：填写存放 B 站 Cookie SESSDATA 的环境变量名，仅发往官方 api.bilibili.com。",
+        description="可选：填入保存了 B 站 SESSDATA Cookie 的环境变量名字，用于读取登录态 AI 总结。",
         json_schema_extra={
-            "label": "B站SESSDATA变量名",
-            "placeholder": "填环境变量名（如 BILIBILI_SESSDATA），请勿直接填 Cookie 值",
-            "hint": "用于获取需要登录态的官方 AI 视频总结与字幕；留空仍可提取视频详情、封面和部分免登录总结。",
+            "label": "B站Cookie环境变量",
+            "placeholder": "填环境变量名（如 BILIBILI_SESSDATA），别直接填 Cookie",
+            "hint": "只发往 B 站官方接口；不填也能正常提取视频信息与封面。",
         },
     )
     github_sources: list[str] = Field(
         default_factory=lambda: ["https://api.github.com"],
-        description="GitHub REST API 基地址列表，按从上到下顺序尝试。",
+        description="GitHub 接口地址列表，按顺序尝试（仅读取公开仓库）。",
         json_schema_extra={
             "label": "GitHub接口地址",
-            "placeholder": "默认 https://api.github.com；如需备用镜像请填 https:// 地址",
-            "hint": "仅读取公开仓库、Issue、PR 与 Release；私有仓库始终跳过。",
+            "placeholder": "默认 https://api.github.com",
+            "hint": "仅用于公开仓库、议题与版本发布信息。",
         },
     )
     github_token_env: str = Field(
         "",
-        description="可选：填写存放 GitHub 令牌的环境变量名，仅用于提升公开 API 配额，私有仓库始终排除。",
+        description="可选：填入保存 GitHub 令牌的环境变量名，用来提高公开接口调用次数上限。",
         json_schema_extra={
-            "label": "GitHub令牌变量名",
-            "placeholder": "填环境变量名（如 GITHUB_TOKEN），请勿直接填密钥",
-            "hint": "只随认证头发往 GitHub 官方 HTTPS 接口；第三方地址不附带令牌。",
+            "label": "GitHub令牌环境变量",
+            "placeholder": "填环境变量名（如 GITHUB_TOKEN），别直接填密钥",
+            "hint": "只发往 GitHub 官方接口。",
         },
     )
     twitter_sources: list[Literal["fxtwitter", "vxtwitter", "external"]] = Field(
         default_factory=lambda: ["fxtwitter", "vxtwitter", "external"],
-        description="X（原 Twitter）推文提取源尝试顺序。",
+        description="X（推特）推文的抓取接口尝试顺序。",
         json_schema_extra={
-            "label": "X/推特提取顺位",
+            "label": "X/推特抓取顺序",
             "enum_labels": {
-                "fxtwitter": "fxtwitter（FxTwitter 镜像，支持直接提供中文翻译）",
-                "vxtwitter": "vxtwitter（VxTwitter 备用镜像）",
-                "external": "external（管理员配置的外部解析侧车）",
+                "fxtwitter": "FxTwitter 镜像（支持自带中文译文，推荐）",
+                "vxtwitter": "VxTwitter 备用镜像",
+                "external": "自建解析服务",
             },
-            "hint": "建议把 fxtwitter 放第一位。",
         },
     )
     coolapk_sources: list[Literal["coolapk1s", "external", "official"]] = Field(
         default_factory=lambda: ["coolapk1s", "external", "official"],
-        description="酷安动态提取源尝试顺序。",
+        description="酷安动态的抓取尝试顺序。",
         json_schema_extra={
-            "label": "酷安提取顺位",
+            "label": "酷安抓取顺序",
             "enum_labels": {
-                "coolapk1s": "coolapk1s（Coolapk1s 网页镜像）",
-                "external": "external（管理员配置的外部解析侧车）",
-                "official": "official（酷安官方页面直抓）",
+                "coolapk1s": "Coolapk1s 网页镜像（推荐）",
+                "external": "自建解析服务",
+                "official": "酷安官网页面",
             },
         },
     )
     zhihu_sources: list[Literal["official", "fxzhihu", "external"]] = Field(
         default_factory=lambda: ["official", "fxzhihu", "external"],
-        description="知乎问答与专栏提取源尝试顺序。",
+        description="知乎内容的抓取尝试顺序。",
         json_schema_extra={
-            "label": "知乎提取顺位",
+            "label": "知乎抓取顺序",
             "enum_labels": {
-                "official": "official（知乎官方公开页面）",
-                "fxzhihu": "fxzhihu（FxZhihu 镜像兜底）",
-                "external": "external（管理员配置的外部解析侧车）",
+                "official": "知乎官方公开页面",
+                "fxzhihu": "FxZhihu 备用镜像",
+                "external": "自建解析服务",
             },
         },
     )
     external_url: str = Field(
         "",
-        description="可选：管理员自建的受信解析侧车接口地址，在官方与镜像受限时兜底。",
+        description="可选：自己搭建的辅助解析接口地址，官方和公开镜像都失败时作为备用。",
         json_schema_extra={
-            "label": "外部侧车地址",
-            "placeholder": "如 http://127.0.0.1:8787/extract；不需要请留空",
-            "hint": "仅由管理员显式配置；切勿填入不信任的公开第三方地址。",
+            "label": "自建解析接口地址",
+            "placeholder": "如 http://127.0.0.1:8787/extract；没有请留空",
+            "hint": "一般留空即可，切勿填写不信任的第三方地址。",
         },
     )
     external_token_env: str = Field(
         "",
-        description="可选：调用自建解析侧车时附带的鉴权令牌环境变量名。",
-        json_schema_extra={
-            "label": "侧车密钥变量名",
-            "placeholder": "填环境变量名（如 EXTRACT_SIDECAR_TOKEN）；留空不发送",
-            "hint": "只填写环境变量名，避免密钥直接存进配置文件。",
-        },
+        description="自建解析接口使用的密钥环境变量名",
+        json_schema_extra={"label": "自建解析密钥变量", "hidden": True},
     )
     max_comments: int = Field(
         5,
         ge=0,
         le=10,
-        description="每条帖子或视频最多采集多少条公开精选评论。",
+        description="每条帖子或视频最多采集几条精选评论。",
         json_schema_extra={
-            "label": "最多提取评论数",
-            "hint": "单位：条（默认 5 条）；填 0 表示不采集评论。",
+            "label": "最多抓取评论条数",
+            "hint": "填 0 则不抓评论（默认 5 条）。",
         },
     )
     max_media_items: int = Field(
         9,
         ge=0,
         le=15,
-        description="每条帖子最多保留多少张配图或视频媒体。",
+        description="解析帖子时最多保留多少张图片媒体。",
         json_schema_extra={
-            "label": "最多提取媒体数",
-            "hint": "单位：个（默认 9 个），避免多图长帖占用过多缓存空间。",
+            "label": "最多抓取媒体个数",
+            "hint": "默认 9 个，同时作为深读工具与原图抓取的数据源上限。",
         },
     )
     allow_cv: bool = Field(
         True,
-        description="旧版 B 站专栏开关兼容字段。",
+        description="旧版 B 站专栏开关兼容字段",
         json_schema_extra={"label": "兼容专栏开关", "hidden": True},
     )
 
@@ -597,14 +580,14 @@ class Sources(PluginConfigBase):
                 or address.query
                 or address.fragment
             ):
-                raise ValueError("端点须是无凭据、查询参数或锚点的 HTTP(S) 地址")
+                raise ValueError("接口地址须使用完整的 HTTP(S) 链接且不含账号密码与参数")
             if isinstance(value, list) and address.scheme != "https":
-                raise ValueError("GitHub 备用源须使用 HTTPS")
+                raise ValueError("GitHub 备用接口须使用 HTTPS")
         return value
 
 
 class NetworkOptions(PluginConfigBase):
-    """控制代理策略；部署环境有系统代理且需抓取 X / GitHub 等境外站点时，保持默认自动跟随即可。"""
+    """控制是否使用系统代理；需要访问 GitHub 或 X 时保持默认跟随环境代理即可。"""
 
     __ui_label__ = "网络与代理"
     __ui_icon__ = "wifi"
@@ -612,28 +595,28 @@ class NetworkOptions(PluginConfigBase):
 
     proxy_mode: Literal["env", "direct", "proxy_url"] = Field(
         default="env",
-        description="选择跟随系统/容器环境代理、直连不走代理，还是手动指定代理地址。",
+        description="选择自动跟随系统代理、直连不走代理，还是手动填代理地址。",
         json_schema_extra={
             "label": "代理模式",
             "order": 1,
             "enum_labels": {
-                "env": "env（跟随系统或容器代理，推荐）",
-                "direct": "direct（直连不走代理）",
-                "proxy_url": "proxy_url（手动指定 HTTP 代理）",
+                "env": "跟随系统或容器代理（推荐）",
+                "direct": "直连不走代理",
+                "proxy_url": "手动指定代理地址",
             },
-            "hint": "如果宿主机或 Docker 已配 HTTP_PROXY / HTTPS_PROXY，保持默认 env 即可自动生效。",
+            "hint": "容器或电脑已配置代理环境变量时，保持默认即可自动生效。",
         },
     )
     proxy_url: str = Field(
         default="",
-        description="手动指定代理模式时使用的 HTTP(S) 代理地址。",
+        description="手动指定代理时使用的 HTTP(S) 代理地址。",
         json_schema_extra={
             "label": "代理地址",
             "order": 2,
             "depends_on": "proxy_mode",
             "depends_value": "proxy_url",
             "placeholder": "如 http://127.0.0.1:7890",
-            "hint": "仅在选择 proxy_url 模式时生效。",
+            "hint": "仅在选择「手动指定代理地址」时生效。",
         },
     )
 
@@ -647,35 +630,39 @@ class NetworkOptions(PluginConfigBase):
 
 
 class PluginInfo(PluginConfigBase):
-    config_version: str = Field(default="0.1.0", description="配置版本，由 Runner 管理")
+    config_version: str = Field(
+        default="0.1.0",
+        description="配置版本，由 Runner 管理",
+        json_schema_extra={"label": "配置版本"},
+    )
 
 
 class Config(PluginConfigBase):
     plugin: PluginInfo = Field(default_factory=PluginInfo)
     enabled: bool = Field(
         True,
-        description="开启后，麦麦可按需读取群聊或私聊中支持的平台链接，并支持群聊静默卡片。",
+        description="总开关：开启后麦麦可按需读取平台链接，并支持群里自动发手机长图卡片。",
         json_schema_extra={
             "label": "启用麦麦深读",
             "order": 1,
-            "hint": "默认给对话模型提供精读工具；如希望群里甩链接自动出图卡，请打开下方「自动发解析卡片」。",
+            "hint": "开启后麦麦就能在聊天时查链接；若希望群友甩链接直接出长图，请同时打开下方「自动发解析卡片」。",
         },
     )
     show_advanced: bool = Field(
         False,
-        description="展开平台与镜像源、细分内容开关、模型识图、限流缓存及网络代理等进阶选项。",
+        description="展开平台备用源、麦麦阅读策略、防刷屏缓存与代理等高级选项。",
         json_schema_extra={
             "label": "显示高级设置",
             "order": 9,
-            "hint": "新手日常使用默认即可；需要改镜像源顺序、配环境变量、开见闻联动或调整代理时再展开。",
+            "hint": "平时默认即可；需要改抓取源、填环境变量、开见闻联动或配代理时再打开。",
         },
     )
     insights_enabled: bool = Field(
         False,
-        description="授权后，把群里成功解析的公开分享连同分享者署名传给「麦麦见闻」用于日报整理。",
+        description="开启后把群里解析到的公开分享同步给「麦麦见闻」用于日常整理。",
         json_schema_extra={
             "label": "联动麦麦见闻",
-            "hint": "需同时在「麦麦见闻」开启接收群分享开关；跨群播报时会自动隐去来源群与分享者身份。",
+            "hint": "需同时在「麦麦见闻」里打开接收群分享开关；跨群分享会自动隐去来源群与分享人。",
         },
     )
     bot: BotOptions = Field(default_factory=BotOptions)
@@ -684,7 +671,7 @@ class Config(PluginConfigBase):
     model: ModelOptions = Field(default_factory=ModelOptions)
     limits: Limits = Field(default_factory=Limits)
     network: NetworkOptions = Field(default_factory=NetworkOptions)
-    scope: ScopeConfig = Field(default_factory=ScopeConfig, description="控制插件对哪些群聊或私聊生效")
+    scope: ScopeConfig = Field(default_factory=ScopeConfig, description="独立控制哪些群或私聊启用深读")
 
     @model_validator(mode="before")
     @classmethod

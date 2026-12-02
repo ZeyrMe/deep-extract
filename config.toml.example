@@ -9,17 +9,19 @@ config_version = "0.1.0"
 [bot]
 enabled = false
 card_theme = "platform"
-layout = "card_direct_attachments_forward"
-show_video_ai_summary = true
-translate = false
-enabled_platforms = []
-forward_full_text = true
-card_summary_threshold = 1000
-floor_summary_threshold = 600
-max_pages = 12
+long_image = true
+layout = "all_direct"
+max_send_images = 9
 video = false
 video_megabytes = 30
 video_seconds = 180
+show_video_ai_summary = true
+translate = false
+forward_full_text = true
+card_summary_threshold = 1000
+enabled_platforms = []
+floor_summary_threshold = 600
+max_pages = 12
 
 [sources]
 enabled_platforms = ["bilibili", "github", "xiaoheihe", "coolapk", "wechat", "x_twitter", "xiaohongshu", "weibo", "douyin", "zhihu", "nga", "tieba", "douban"]

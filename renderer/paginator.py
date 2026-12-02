@@ -16,6 +16,8 @@ class CardBlock:
     title: str = ""
     meta: str = ""
     duration: str = ""
+    is_hero: bool = False
+    total_images: int = 0
 
 
 def text_chunks(text, *, kind="text", title="", meta=""):

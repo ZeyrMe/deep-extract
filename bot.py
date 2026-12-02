@@ -23,6 +23,16 @@ from .runtime import optional_api
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
 NO_HISTORY = {"storage_message": False, "sync_to_maisaka_history": False, "return_details": True}
+GALLERY_PLATFORMS = {"xiaohongshu", "coolapk", "xiaoheihe"}
+SOCIAL_IMAGE_PLATFORMS = {"xiaohongshu", "coolapk", "xiaoheihe", "weibo", "x_twitter"}
+
+
+def is_social_gallery(doc) -> bool:
+    return (
+        doc.platform in SOCIAL_IMAGE_PLATFORMS
+        or (doc.platform == "bilibili" and doc.metadata.get("kind") == "dynamic")
+        or bool(doc.metadata.get("social"))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,11 +254,8 @@ class BotMixin:
         description = doc.metadata.get("description") if repository_home else None
         if long and description and not text.startswith(description):
             text = f"{description}\n\n{text}"
-        inline = (
-            {block.url for block in doc.blocks if block.kind == "image"}
-            if not doc.metadata.get("social")
-            else set()
-        )
+        social_gallery = is_social_gallery(doc)
+        inline = {block.url for block in doc.blocks if block.kind == "image"} if not social_gallery else set()
         pictures = {}
         for item in doc.media:
             if item.kind != "image" or item.url in pictures:
@@ -258,6 +265,7 @@ class BotMixin:
             except (SourceError, OSError, TimeoutError):
                 continue
         cover = next(iter(pictures), None)
+        total_pics = len(pictures)
         text_kind = "markdown" if doc.platform == "github" else "text"
         body = []
         for block in doc.blocks:
@@ -302,9 +310,19 @@ class BotMixin:
             main.insert(0, CardBlock(image=raw, height=height, kind="image", duration=duration_label))
         if translation and translation != doc.text:
             main.append(CardBlock(text=translation, kind="translation", title="简中译文"))
-        if cover and (long or cover not in inline) and not (doc.platform == "bilibili" and duration_label):
+        if cover and not (doc.platform == "bilibili" and duration_label):
             raw, (_, height) = pictures[cover]
-            main.append(CardBlock(image=raw, height=height, kind="image"))
+            if doc.platform in GALLERY_PLATFORMS:
+                main.insert(
+                    0,
+                    CardBlock(image=raw, height=height, kind="image", is_hero=True, total_images=total_pics),
+                )
+            elif social_gallery:
+                main.append(
+                    CardBlock(image=raw, height=height, kind="image", is_hero=True, total_images=total_pics)
+                )
+            elif long or cover not in inline:
+                main.append(CardBlock(image=raw, height=height, kind="image"))
         if doc.comments and not doc.floor_target:
             main.append(
                 CardBlock(
@@ -314,20 +332,18 @@ class BotMixin:
                 )
             )
         title = "内容概要" if (long or video_ai) else "深读"
-        primary = await render_cards(self, doc, main, title, bot.max_pages)
+        primary = await render_cards(self, doc, main, title, bot.max_pages, single_long=bot.long_image)
         originals = (
-            await render_cards(self, doc, body, "完整正文", bot.max_pages)
+            await render_cards(self, doc, body, "完整正文", bot.max_pages, single_long=bot.long_image)
             if long and bot.forward_full_text and not repository_home
             else []
         )
-        assets = [
-            *originals,
-            *(
-                raw
-                for url, (raw, _) in pictures.items()
-                if url != cover and (not primary or url not in inline or (long and not originals))
-            ),
-        ]
+        raw_images = (
+            [raw for raw, _ in list(pictures.values())[: bot.max_send_images]]
+            if social_gallery and bot.max_send_images > 0
+            else []
+        )
+        assets = [*originals, *raw_images]
         caption = "\n".join(filter(None, [doc.title, doc.author, text[:900], public_url(doc.url)]))
         if not primary:
             segments = [{"type": "text", "content": caption}]

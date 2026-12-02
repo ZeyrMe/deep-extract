@@ -259,7 +259,7 @@ async def test_render_uses_sdk_viewport_and_no_network(tmp_path):
     pages = await render_cards(plugin, doc, [CardBlock(text="<正文>")], "深读", 1)
     assert pages == [image]
     kwargs = call.await_args.kwargs["payload"]["args"]
-    assert kwargs["viewport"] == {"width": 760, "height": 1400}
+    assert kwargs["viewport"] == {"width": 520, "height": 200}
     assert kwargs["allow_network"] is False
     assert "&lt;script&gt;" in kwargs["html"]
 
@@ -378,7 +378,83 @@ def test_platform_skins_themes_and_dynamic_split_tall():
     tall = Image.new("RGB", (600, 4500), "#161b22")
     raw = io.BytesIO()
     tall.save(raw, format="PNG")
-    tiles = split_tall(raw.getvalue())
+    assert len(split_tall(raw.getvalue())) == 1
+    tiles = split_tall(raw.getvalue(), max_height=4000)
     assert len(tiles) == 2
     with Image.open(io.BytesIO(tiles[0])) as first_tile:
         assert first_tile.getpixel((0, 0)) == (22, 27, 34)
+
+
+@pytest.mark.asyncio
+async def test_gallery_sends_capped_raw_images_while_article_keeps_inline_only(monkeypatch):
+    from deep_extract.models import ContentBlock, MediaItem
+
+    stream = io.BytesIO()
+    Image.new("RGB", (200, 200), "#dd3344").save(stream, format="JPEG")
+    img_bytes = stream.getvalue()
+
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config(bot={"enabled": True, "max_send_images": 2})
+    send_image = AsyncMock(return_value=True)
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=send_image))
+    plugin.media = SimpleNamespace(image=AsyncMock(return_value=(img_bytes, (200, 200))))
+    render = AsyncMock(return_value=[b"long_card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+
+    xhs = NormalizedDoc(
+        "x1",
+        "xiaohongshu",
+        "https://www.xiaohongshu.com/explore/1",
+        "https://www.xiaohongshu.com/explore/1",
+        title="小红书多图测试",
+        author="博主",
+        text="第一段笔记",
+        media=[
+            MediaItem("https://img.example.com/1.jpg"),
+            MediaItem("https://img.example.com/2.jpg"),
+            MediaItem("https://img.example.com/3.jpg"),
+        ],
+    )
+    await plugin.send_doc(xhs, "stream")
+    hero_block = render.await_args.args[2][0]
+    assert hero_block.is_hero and hero_block.total_images == 3
+    # 1 long card + 2 raw images (capped by max_send_images=2)
+    assert send_image.await_count == 3
+
+    send_image.reset_mock()
+    render.reset_mock()
+    wx = NormalizedDoc(
+        "w2",
+        "wechat",
+        "https://mp.weixin.qq.com/s/abc",
+        "https://mp.weixin.qq.com/s/abc",
+        title="公众号长文",
+        author="作者",
+        text="正文内容",
+        blocks=[
+            ContentBlock(kind="text", text="第一段"),
+            ContentBlock(kind="image", url="https://mmbiz.example.com/1.jpg"),
+            ContentBlock(kind="image", url="https://mmbiz.example.com/2.jpg"),
+        ],
+        media=[
+            MediaItem("https://mmbiz.example.com/1.jpg"),
+            MediaItem("https://mmbiz.example.com/2.jpg"),
+        ],
+    )
+    await plugin.send_doc(wx, "stream")
+    # Article embeds images inline into the single long card and does NOT spam raw images
+    assert send_image.await_count == 1
+
+
+def test_all_platforms_have_svg_icons_and_clean_chinese_labels():
+    from deep_extract.renderer.icons import PLATFORM_ICONS
+    from deep_extract.renderer.templates import LABELS
+
+    assert set(LABELS).issubset(set(PLATFORM_ICONS))
+    schema = Plugin.build_config_schema()
+    for sec_name, sec in schema["sections"].items():
+        for field_name, meta in sec.get("fields", {}).items():
+            label = str(meta.get("label") or "")
+            assert label and label != field_name, (sec_name, field_name)
+            if not meta.get("hidden"):
+                assert len(label) <= 14, (sec_name, field_name, label)
