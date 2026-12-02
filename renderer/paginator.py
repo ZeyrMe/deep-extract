@@ -12,6 +12,7 @@ class CardBlock:
     text: str = ""
     image: bytes = b""
     images: tuple[bytes, ...] = ()
+    comments: tuple[dict, ...] = ()
     height: int = 0
     kind: str = "text"
     title: str = ""
@@ -46,11 +47,13 @@ def paginate(blocks, max_pages, budget=1350):
     for block in blocks:
         chunks = (
             [block]
-            if (block.image or block.images)
+            if (block.image or block.images or block.comments)
             else list(text_chunks(block.text, kind=block.kind, title=block.title, meta=block.meta))
         )
         for chunk in chunks:
-            if chunk.images:
+            if chunk.comments:
+                size = len(chunk.comments) * 76 + 44
+            elif chunk.images:
                 size = 380
             elif chunk.image:
                 size = min(chunk.height, 900) + 24

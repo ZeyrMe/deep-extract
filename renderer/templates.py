@@ -358,6 +358,8 @@ def _avatar_html(author: str, avatar_bytes: bytes, accent: str, size: int = 36) 
 
 
 def _brand_chip(platform: str, label_override: str = "") -> str:
+    if platform == "xiaohongshu" and not label_override:
+        return "<span class='xhs-wordmark'>小红书</span>"
     label = label_override or LABELS.get(platform, platform)
     return (
         f"<span class='brand-chip brand-{escape(platform)}'>"
@@ -434,20 +436,63 @@ def _render_bili_ai(block) -> str:
     )
 
 
-def _render_comments(block, total_replies=None) -> str:
-    rows_html: list[str] = []
+_COMMENT_AVATAR_PALETTE = ("#6b8cce", "#d4847a", "#6ba693", "#9b85c4", "#c49a6c")
+
+
+def _comment_items_from_block(block) -> list[dict]:
+    if getattr(block, "comments", None):
+        return list(block.comments)
+    parsed = []
     for entry in (block.text or "").split("\n\n"):
         entry = entry.strip()
         if not entry:
             continue
         if " · " in entry:
             author, body = entry.split(" · ", 1)
-            rows_html.append(
-                f"<div class='cmt-row'><span class='cmt-author'>{escape(author)}</span>"
-                f"<span class='cmt-text'>{escape(body)}</span></div>"
-            )
+            parsed.append({"author": author, "text": body})
         else:
-            rows_html.append(f"<div class='cmt-row'><span class='cmt-text'>{escape(entry)}</span></div>")
+            parsed.append({"author": "", "text": entry})
+    return parsed
+
+
+def _render_comments(block, skin: dict[str, str], total_replies=None) -> str:
+    items = _comment_items_from_block(block)
+    rows_html: list[str] = []
+    for idx, item in enumerate(items):
+        author = str(item.get("author") or "热心网友")
+        body = str(item.get("text") or "").strip()
+        if not body:
+            continue
+        likes = int(item.get("likes") or 0)
+        badge = str(item.get("badge") or "").strip()
+        created_at = _format_date(str(item.get("created_at") or ""))
+        ip_loc = str(item.get("ip_location") or "").strip()
+        av_bytes = item.get("avatar_bytes") or b""
+        fallback_tint = _COMMENT_AVATAR_PALETTE[
+            (sum(ord(ch) for ch in author) + idx) % len(_COMMENT_AVATAR_PALETTE)
+        ]
+        av_html = _avatar_html(author, av_bytes, fallback_tint, 28)
+        badge_html = ""
+        if badge:
+            badge_cls = "cmt-badge cmt-badge-accent" if "赞过" in badge else "cmt-badge"
+            badge_html = f"<span class='{badge_cls}'>{escape(badge)}</span>"
+        likes_html = (
+            f"<span class='cmt-likes'>{icon('thumbs_up', 12)}<span>{escape(_compact_num(likes))}</span></span>"
+            if likes > 0
+            else ""
+        )
+        meta_parts = [part for part in (created_at, ip_loc) if part]
+        meta_html = f"<div class='cmt-meta'>{escape(' · '.join(meta_parts))}</div>" if meta_parts else ""
+        rows_html.append(
+            "<div class='cmt-row'>"
+            f"<div class='cmt-av'>{av_html}</div>"
+            "<div class='cmt-main'>"
+            f"<div class='cmt-top'><div class='cmt-who'><span class='cmt-author'>{escape(author)}</span>{badge_html}</div>{likes_html}</div>"
+            f"<p class='cmt-text'>{escape(body)}</p>"
+            f"{meta_html}"
+            "</div>"
+            "</div>"
+        )
     if not rows_html:
         return ""
     count_label = f"<span class='sec-sub'>{_compact_num(total_replies)} 条</span>" if total_replies else ""
@@ -460,7 +505,7 @@ def _render_comments(block, total_replies=None) -> str:
     )
 
 
-def _render_block(block, archetype: str) -> str:
+def _render_block(block, archetype: str, skin: dict[str, str] | None = None) -> str:
     if block.kind == "media_grid":
         return _render_media_grid(block)
     if block.image:
@@ -498,7 +543,7 @@ def _render_block(block, archetype: str) -> str:
     if block.kind == "bili_ai":
         return _render_bili_ai(block)
     if block.kind == "comments":
-        return _render_comments(block)
+        return _render_comments(block, skin or SKINS["github"])
     if block.kind == "callout":
         head = (
             f"<div class='sec-head'>{icon('bili_tv', 16)}<span class='sec-title'>{escape(block.title)}</span></div>"
@@ -602,7 +647,7 @@ def _render_gallery_author_and_title(doc, avatar: bytes, skin: dict[str, str]) -
     if date_str:
         sub_bits.append(escape(date_str))
     sub_html = f"<span class='author-sub'>{' · '.join(sub_bits)}</span>" if sub_bits else ""
-    plat_label = "微信贴图" if doc.platform == "wechat" else LABELS.get(doc.platform, doc.platform)
+    plat_label = "微信贴图" if doc.platform == "wechat" else ""
     author_row = (
         "<div class='g-author-row'>"
         f"<div class='author-left'>{_avatar_html(author, avatar, skin['accent'], 34)}"
@@ -800,48 +845,48 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
             f"<span class='cont-page'>{number} / {total}</span>"
             "</header>"
         )
-        body_html = "".join(_render_block(b, archetype) for b in blocks)
+        body_html = "".join(_render_block(b, archetype, skin) for b in blocks)
         body_wrapped = f"<div class='body-pad'>{body_html}</div>"
     elif archetype == "video":
         hero_blocks = [b for idx, b in enumerate(blocks) if idx == 0 and b.image]
         rest_blocks = blocks[len(hero_blocks) :]
-        hero_html = "".join(_render_block(b, archetype) for b in hero_blocks)
+        hero_html = "".join(_render_block(b, archetype, skin) for b in hero_blocks)
         header_html = f"{hero_html}{_render_video_header(doc, avatar, skin)}"
-        body_html = "".join(_render_block(b, archetype) for b in rest_blocks)
+        body_html = "".join(_render_block(b, archetype, skin) for b in rest_blocks)
         body_wrapped = body_html
     elif archetype == "gallery":
         hero_blocks = [b for idx, b in enumerate(blocks) if idx == 0 and b.image and b.is_hero]
         rest_blocks = blocks[len(hero_blocks) :]
-        hero_html = "".join(_render_block(b, archetype) for b in hero_blocks)
+        hero_html = "".join(_render_block(b, archetype, skin) for b in hero_blocks)
         header_html = f"{hero_html}{_render_gallery_author_and_title(doc, avatar, skin)}"
         prose_blocks = [b for b in rest_blocks if b.kind != "comments"]
         cmt_blocks = [b for b in rest_blocks if b.kind == "comments"]
-        prose_html = "".join(_render_block(b, archetype) for b in prose_blocks)
+        prose_html = "".join(_render_block(b, archetype, skin) for b in prose_blocks)
         stats_html = _render_gallery_tags_and_stats(doc)
-        cmt_html = "".join(_render_block(b, archetype) for b in cmt_blocks)
+        cmt_html = "".join(_render_block(b, archetype, skin) for b in cmt_blocks)
         body_wrapped = f"<div class='g-body'>{prose_html}{stats_html}</div>{cmt_html}"
     elif archetype == "social_feed":
         header_html = _render_social_header(doc, avatar, skin)
         prose_blocks = [b for b in blocks if b.kind != "comments"]
         cmt_blocks = [b for b in blocks if b.kind == "comments"]
-        prose_html = "".join(_render_block(b, archetype) for b in prose_blocks)
+        prose_html = "".join(_render_block(b, archetype, skin) for b in prose_blocks)
         stats_html = _render_social_footer_stats(doc)
-        cmt_html = "".join(_render_block(b, archetype) for b in cmt_blocks)
+        cmt_html = "".join(_render_block(b, archetype, skin) for b in cmt_blocks)
         body_wrapped = f"<div class='s-body'>{prose_html}{stats_html}</div>{cmt_html}"
     elif archetype == "github":
         header_html = _render_github_header(doc, avatar, skin)
         prose_blocks = [b for b in blocks if b.kind != "comments"]
         cmt_blocks = [b for b in blocks if b.kind == "comments"]
-        prose_html = "".join(_render_block(b, archetype) for b in prose_blocks)
-        cmt_html = "".join(_render_block(b, archetype) for b in cmt_blocks)
+        prose_html = "".join(_render_block(b, archetype, skin) for b in prose_blocks)
+        cmt_html = "".join(_render_block(b, archetype, skin) for b in cmt_blocks)
         body_wrapped = f"<div class='gh-body'>{prose_html}</div>{cmt_html}"
     else:
         header_html = _render_article_header(doc, avatar, skin)
         prose_blocks = [b for b in blocks if b.kind != "comments"]
         cmt_blocks = [b for b in blocks if b.kind == "comments"]
-        prose_html = "".join(_render_block(b, archetype) for b in prose_blocks)
+        prose_html = "".join(_render_block(b, archetype, skin) for b in prose_blocks)
         stats_html = _render_article_footer_stats(doc)
-        cmt_html = "".join(_render_block(b, archetype) for b in cmt_blocks)
+        cmt_html = "".join(_render_block(b, archetype, skin) for b in cmt_blocks)
         body_wrapped = f"<div class='a-body'>{prose_html}{stats_html}</div>{cmt_html}"
 
     note = "长文仅展示前段" if truncated else (f"{number}/{total}" if total > 1 else escape(variant))
@@ -866,6 +911,7 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".sheet{width:100%;background:var(--page-bg);overflow:hidden}"
         "svg.lucide,svg.plat-svg{display:inline-block;vertical-align:middle;flex-shrink:0}"
         ".brand-chip{display:inline-flex;align-items:center;gap:5px;font-size:12px;font-weight:600;color:var(--muted)}"
+        ".xhs-wordmark{display:inline-flex;align-items:center;padding:2px 8px;border-radius:6px;background:#ff2442;color:#ffffff;font-size:11.5px;font-weight:700;letter-spacing:0.3px;line-height:1.35}"
         ".brand-bilibili,.brand-github,.brand-x_twitter{color:var(--accent)}"
         ".author-left{display:flex;align-items:center;gap:10px;min-width:0}"
         ".av-img{border-radius:50%;object-fit:cover;flex-shrink:0;border:1px solid var(--hairline)}"
@@ -907,12 +953,20 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".desc-section{padding:12px 18px 14px;border-top:1px solid var(--hairline)}"
         ".desc-label{font-size:12px;font-weight:700;color:var(--subtle);margin-bottom:4px}"
         ".desc-text{margin:0;font-size:13.5px;line-height:1.65;color:var(--muted)}"
-        # Comments (flat hairline rows)
+        # Comments (2-column mobile rows)
         ".cmt-list{border-top:1px solid var(--hairline)}"
-        ".cmt-row{padding:9px 0;border-bottom:1px solid var(--hairline);font-size:13px;line-height:1.55}"
+        ".cmt-row{display:flex;align-items:flex-start;gap:10px;padding:11px 0;border-bottom:1px solid var(--hairline)}"
         ".cmt-row:last-child{border-bottom:none;padding-bottom:2px}"
-        ".cmt-author{font-weight:700;color:var(--text);margin-right:8px}"
-        ".cmt-text{color:var(--muted);word-break:break-word}"
+        ".cmt-av{flex-shrink:0;padding-top:1px}"
+        ".cmt-main{flex:1;min-width:0}"
+        ".cmt-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px}"
+        ".cmt-who{display:flex;align-items:center;gap:6px;min-width:0}"
+        ".cmt-author{font-size:12.5px;font-weight:700;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+        ".cmt-badge{flex-shrink:0;padding:1px 6px;border-radius:4px;background:var(--band);color:var(--subtle);font-size:10.5px;font-weight:600}"
+        ".cmt-badge-accent{background:var(--soft);color:var(--accent)}"
+        ".cmt-likes{flex-shrink:0;display:inline-flex;align-items:center;gap:3px;font-size:11.5px;color:var(--subtle);font-weight:600}"
+        ".cmt-text{margin:0;font-size:13.5px;line-height:1.58;color:var(--text);word-break:break-word}"
+        ".cmt-meta{margin-top:4px;font-size:11px;color:var(--subtle)}"
         # Gallery layout
         ".g-head{padding:12px 18px 4px}"
         ".g-title{margin:10px 0 4px;font-size:18px;font-weight:700;line-height:1.4;color:var(--text)}"
@@ -993,7 +1047,7 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
     )
 
     return (
-        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<!doctype html><html lang='zh-CN'><head><meta charset='utf-8'>"
         f"<style>{css}</style></head><body>"
         f"<article class='sheet'>{header_html}{body_wrapped}{footer_html}</article>"
         "</body></html>"

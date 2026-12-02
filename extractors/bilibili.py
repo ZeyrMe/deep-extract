@@ -199,6 +199,32 @@ def _https_url(raw: str) -> str:
     return value if value.startswith(("http://", "https://")) else ""
 
 
+def _reply_item(item: dict) -> CommentItem:
+    member = item.get("member") or {}
+    ctime = item.get("ctime")
+    created_at = ""
+    if ctime:
+        try:
+            created_at = datetime.fromtimestamp(float(ctime), UTC).isoformat()
+        except (TypeError, ValueError, OSError, OverflowError):
+            created_at = ""
+    ip_loc = str((item.get("reply_control") or {}).get("location") or "").removeprefix("IP属地：").strip()
+    if (item.get("up_action") or {}).get("like"):
+        badge = "UP主赞过"
+    else:
+        lv = (member.get("level_info") or {}).get("current_level")
+        badge = f"LV{lv}" if lv else ""
+    return CommentItem(
+        member.get("uname", ""),
+        (item.get("content") or {}).get("message", ""),
+        item.get("like", 0) or 0,
+        avatar=_https_url(member.get("avatar") or ""),
+        created_at=created_at,
+        badge=badge,
+        ip_location=ip_loc,
+    )
+
+
 async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, subtitle=True):
     parts = urlsplit(target.url)
     match = re.fullmatch(r"/video/([^/]+)", parts.path)
@@ -348,12 +374,9 @@ async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, 
                     **signed_query(keys, type=1, oid=aid, mode=3, pagination_str='{"offset":""}'),
                 )
             replies = [
-                CommentItem(
-                    item.get("member", {}).get("uname", ""),
-                    item.get("content", {}).get("message", ""),
-                    item.get("like", 0),
-                )
+                _reply_item(item)
                 for item in (response.get("hot") or response.get("replies") or [])[:comments]
+                if isinstance(item, dict)
             ]
         except (SourceError, TimeoutError, OSError, ValueError, KeyError):
             pass

@@ -337,9 +337,32 @@ class BotMixin:
             main.append(CardBlock(image=raw, height=height, kind="image"))
 
         if doc.comments and not doc.floor_target:
+            comments_payload = []
+            for comment in doc.comments[:5]:
+                cmt_avatar = b""
+                av_url = str(getattr(comment, "avatar", "") or "")
+                if av_url.startswith(("http://", "https://")) and hasattr(self, "media") and self.media:
+                    try:
+                        cmt_avatar, _ = await self.media.image(
+                            doc.platform, av_url, doc.url, maximum=(100, 100)
+                        )
+                    except (SourceError, OSError, TimeoutError):
+                        cmt_avatar = b""
+                comments_payload.append(
+                    {
+                        "author": comment.author,
+                        "text": comment.text[:300],
+                        "likes": comment.likes,
+                        "avatar_bytes": cmt_avatar,
+                        "created_at": getattr(comment, "created_at", ""),
+                        "badge": getattr(comment, "badge", ""),
+                        "ip_location": getattr(comment, "ip_location", ""),
+                    }
+                )
             main.append(
                 CardBlock(
                     text="\n\n".join(f"{comment.author} · {comment.text[:300]}" for comment in doc.comments),
+                    comments=tuple(comments_payload),
                     kind="comments",
                     title="精选评论",
                 )

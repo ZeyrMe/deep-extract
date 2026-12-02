@@ -19,6 +19,10 @@ class CommentItem:
     text: str
     likes: int = 0
     floor: str = ""
+    avatar: str = ""
+    created_at: str = ""
+    badge: str = ""
+    ip_location: str = ""
 
 
 @dataclass(slots=True)

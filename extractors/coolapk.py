@@ -1,8 +1,9 @@
+import re
 from urllib.parse import urlsplit
 
 from ..models import CommentItem
 from ..network import SourceError
-from .base import article, soup_for
+from .base import _normalize_url, article, soup_for
 
 
 async def extract(target, network, source, comments=5):
@@ -31,10 +32,28 @@ async def extract(target, network, source, comments=5):
             body = row.select_one(".comment-content, .reply-content, .message")
             if body:
                 author = row.select_one(".username, .author, [rel=author]")
+                av_img = row.select_one(".avatar img, .user-avatar img")
+                av_url = (
+                    _normalize_url(
+                        av_img.get("data-src") or av_img.get("data-original") or av_img.get("src") or "",
+                        response.url,
+                    )
+                    if av_img
+                    else ""
+                )
+                like_node = row.select_one(".like-count, .likes")
+                like_match = re.search(r"\d+", like_node.get_text(" ", strip=True)) if like_node else None
+                time_node = row.select_one("time[datetime], .comment-time")
+                created_at = ""
+                if time_node:
+                    created_at = str(time_node.get("datetime") or time_node.get_text(" ", strip=True))[:40]
                 doc.comments.append(
                     CommentItem(
                         author.get_text(" ", strip=True) if author else "",
                         body.get_text(" ", strip=True)[:900],
+                        likes=int(like_match.group(0)) if like_match else 0,
+                        avatar=av_url,
+                        created_at=created_at,
                     )
                 )
     is_article = bool(soup.select_one(".article-content, .feed-article")) or (

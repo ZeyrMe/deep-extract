@@ -14,6 +14,9 @@ SHIELDS_BADGE = r"!\[[^\]\n]*\]\(https?://(?:img\.)?shields\.io/[^)\n]+\)"
 README_DECORATION = re.compile(rf"<!--.*?-->|\[{SHIELDS_BADGE}\]\([^\n)]*\)|{SHIELDS_BADGE}", re.S | re.I)
 
 
+_ASSOC_BADGES = {"OWNER": "Owner", "MEMBER": "Member", "CONTRIBUTOR": "Contributor"}
+
+
 async def extract(target, network, base="https://api.github.com", token="", comments=5):
     parts = urlsplit(target.url).path.strip("/").split("/")
     if len(parts) < 2 or any(
@@ -161,6 +164,9 @@ async def extract(target, network, base="https://api.github.com", token="", comm
                     (item.get("user") or {}).get("login", ""),
                     (item.get("body") or "")[:900],
                     (item.get("reactions") or {}).get("total_count", 0),
+                    avatar=(item.get("user") or {}).get("avatar_url") or "",
+                    created_at=item.get("created_at") or "",
+                    badge=_ASSOC_BADGES.get(str(item.get("author_association") or ""), ""),
                 )
                 for item in items
             ]

@@ -567,3 +567,70 @@ async def test_v2_extractors_avatars_and_archetype_routing():
     )
     assert BILI_TV_BODY in bili_ai_html
     assert "9.937 15.5" not in bili_ai_html  # no sparkles SVG in Bilibili AI summary
+    assert "<html lang='zh-CN'>" in bili_ai_html
+
+    # 5. Xiaohongshu crisp single wordmark + structured comments
+    xhs_card = card(
+        NormalizedDoc(
+            "xhs2",
+            "xiaohongshu",
+            "https://www.xiaohongshu.com/explore/999",
+            "https://www.xiaohongshu.com/explore/999",
+            title="露营日记",
+            author="阿木",
+        ),
+        [
+            CardBlock(text="正文"),
+            CardBlock(
+                kind="comments",
+                title="精选评论",
+                comments=(
+                    {
+                        "author": "评论君",
+                        "text": "这地方太好拍了",
+                        "likes": 128,
+                        "avatar_bytes": avatar_buf.getvalue(),
+                        "created_at": "2026-12-01T14:20:00Z",
+                        "badge": "UP主赞过",
+                        "ip_location": "四川",
+                    },
+                ),
+            ),
+        ],
+        1,
+        1,
+        "深读",
+    )
+    assert "<span class='xhs-wordmark'>小红书</span>" in xhs_card
+    assert "UP主赞过" in xhs_card and "四川" in xhs_card and "128" in xhs_card
+
+    # 6. Bilibili reply extractor populates commenter metadata
+    bili_reply_net = AsyncMock()
+    bili_reply_net.fetch.side_effect = [
+        Payload(
+            "https://api.bilibili.com/x/web-interface/view?aid=2",
+            b'{"code":0,"data":{"bvid":"BV1xx411c7mD","cid":1,"title":"T","owner":{"name":"UP","mid":1,"face":"//i0.hdslb.com/up.jpg"},"stat":{"view":10}}}',
+            "application/json",
+        ),
+        Payload(
+            "https://api.bilibili.com/x/v2/reply",
+            (
+                '{"code":0,"data":{"hot":[{"member":{"uname":"路人甲","avatar":"http://i0.hdslb.com/a.jpg","level_info":{"current_level":6}},'
+                '"content":{"message":"太棒了"},"like":42,"ctime":1700000000,'
+                '"up_action":{"like":true},"reply_control":{"location":"IP属地：广东"}}]}}'
+            ).encode(),
+            "application/json",
+        ),
+    ]
+    bv_doc = await bilibili.extract(
+        detect_links("https://www.bilibili.com/video/av2")[0],
+        bili_reply_net,
+        comments=1,
+        ai_summary=False,
+        subtitle=False,
+    )
+    assert bv_doc.comments[0].avatar == "https://i0.hdslb.com/a.jpg"
+    assert bv_doc.comments[0].badge == "UP主赞过"
+    assert bv_doc.comments[0].ip_location == "广东"
+    assert bv_doc.comments[0].likes == 42
+    assert bv_doc.comments[0].created_at.startswith("2023-")

@@ -82,9 +82,9 @@ PLATFORM_ICONS: dict[str, tuple[str, str]] = {
     ),
     "xiaohongshu": (
         "brand",
-        "<rect x='1.5' y='3.5' width='21' height='17' rx='5.5' fill='#FF2442'/>"
-        "<text x='12' y='15.2' text-anchor='middle' fill='#FFFFFF' font-size='8.4' font-weight='800' "
-        "font-family='PingFang SC, WenQuanYi Zen Hei, sans-serif' letter-spacing='-0.4'>小红</text>",
+        "<rect x='2' y='2' width='20' height='20' rx='5.5' fill='#FF2442'/>"
+        "<rect x='7' y='5.5' width='10' height='13' rx='2' fill='none' stroke='#FFFFFF' stroke-width='1.8'/>"
+        "<path fill='none' stroke='#FFFFFF' stroke-width='1.8' stroke-linecap='round' d='M10 9.5h4M10 13h2.6'/>",
     ),
     "coolapk": (
         "brand",
@@ -103,7 +103,7 @@ PLATFORM_ICONS: dict[str, tuple[str, str]] = {
     "zhihu": (
         "brand",
         "<rect x='2' y='2' width='20' height='20' rx='5.5' fill='#056DE8'/>"
-        "<text x='12' y='16.5' text-anchor='middle' fill='#FFFFFF' font-size='13' font-weight='800' "
+        "<text x='12' y='16.5' text-anchor='middle' fill='#FFFFFF' font-size='13' font-weight='700' "
         "font-family='PingFang SC, WenQuanYi Zen Hei, sans-serif'>知</text>",
     ),
     "douyin": (
@@ -119,19 +119,19 @@ PLATFORM_ICONS: dict[str, tuple[str, str]] = {
     "nga": (
         "brand",
         "<rect x='2' y='2' width='20' height='20' rx='5.5' fill='#8C6239'/>"
-        "<text x='12' y='15.6' text-anchor='middle' fill='#FFF8E6' font-size='8.2' font-weight='800' "
+        "<text x='12' y='15.6' text-anchor='middle' fill='#FFF8E6' font-size='8.2' font-weight='700' "
         "font-family='sans-serif' letter-spacing='-0.4'>NGA</text>",
     ),
     "tieba": (
         "brand",
         "<rect x='2' y='2' width='20' height='20' rx='5.5' fill='#2B73F3'/>"
-        "<text x='12' y='16.5' text-anchor='middle' fill='#FFFFFF' font-size='13' font-weight='800' "
+        "<text x='12' y='16.5' text-anchor='middle' fill='#FFFFFF' font-size='13' font-weight='700' "
         "font-family='PingFang SC, WenQuanYi Zen Hei, sans-serif'>贴</text>",
     ),
     "douban": (
         "brand",
         "<rect x='2' y='2' width='20' height='20' rx='5.5' fill='#00B51D'/>"
-        "<text x='12' y='16.5' text-anchor='middle' fill='#FFFFFF' font-size='13' font-weight='800' "
+        "<text x='12' y='16.5' text-anchor='middle' fill='#FFFFFF' font-size='13' font-weight='700' "
         "font-family='PingFang SC, WenQuanYi Zen Hei, sans-serif'>豆</text>",
     ),
 }
