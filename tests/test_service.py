@@ -46,12 +46,17 @@ async def test_github_repository_keeps_description_and_readme_without_badges():
     responses = [
         {"private": False, "description": "Project description"},
         {"content": base64.b64encode(readme.encode()).decode()},
+        {"Python": 8000, "Shell": 2000},
     ]
     network.fetch.side_effect = [
         Payload(target.url, json.dumps(row).encode(), "application/json") for row in responses
     ]
     result = await github.extract(target, network)
     assert result.metadata["description"] == "Project description"
+    assert result.metadata["language_bars"] == [
+        {"name": "Python", "pct": 80.0},
+        {"name": "Shell", "pct": 20.0},
+    ]
     assert (
         result.text
         == "Project description\n\n# Project\n\nPublic documentation.\n![diagram](docs/diagram.png)"

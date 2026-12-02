@@ -63,13 +63,27 @@ async def test_optional_api_accepts_sdk_normalized_host_response():
 
 @pytest.mark.asyncio
 async def test_silent_hook_reserves_exact_stream_and_preserves_conversation():
-    plugin = configured_hook(Config(bot={"enabled": True}, limits={"cooldown_seconds": 0}))
-    assert await plugin.passive_extract(inbound("帮我解读 https://github.com/a/b")) == {"action": "continue"}
-    assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "abort"}
-    await plugin.on_unload()
-    plugin.ctx.chat.open_session.assert_awaited_once_with(
+    strict_plugin = configured_hook(
+        Config(bot={"enabled": True, "max_share_context_chars": 0}, limits={"cooldown_seconds": 0})
+    )
+    assert await strict_plugin.passive_extract(inbound("帮我解读 https://github.com/a/b")) == {
+        "action": "continue"
+    }
+    assert await strict_plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "abort"}
+    await strict_plugin.on_unload()
+    strict_plugin.ctx.chat.open_session.assert_awaited_once_with(
         "qq", "group", group_id="123", account_id="bot", scope=""
     )
+
+    plugin = configured_hook(
+        Config(bot={"enabled": True, "max_share_context_chars": 100}, limits={"cooldown_seconds": 0})
+    )
+    long_msg = "字" * 105 + " https://github.com/a/b"
+    assert await plugin.passive_extract(inbound(long_msg)) == {"action": "continue"}
+    assert await plugin.passive_extract(inbound("好家伙快看看这个项目 https://github.com/a/b")) == {
+        "action": "abort"
+    }
+    await plugin.on_unload()
 
 
 @pytest.mark.asyncio
@@ -244,6 +258,7 @@ async def test_github_repository_card_keeps_description_and_skips_full_readme(mo
     doc = NormalizedDoc("doc", "github", url, url, text="文" * 1100, metadata={"description": "仓库简介"})
     await plugin.send_doc(doc, "stream")
     render.assert_awaited_once()
+    assert render.await_args.args[2][0].kind == "summary"
     assert render.await_args.args[2][0].text == "仓库简介\n\n概括 README 内容"
 
 
@@ -260,6 +275,7 @@ async def test_render_uses_sdk_viewport_and_no_network(tmp_path):
     assert pages == [image]
     kwargs = call.await_args.kwargs["payload"]["args"]
     assert kwargs["viewport"] == {"width": 520, "height": 200}
+    assert kwargs["full_page"] is True
     assert kwargs["allow_network"] is False
     assert "&lt;script&gt;" in kwargs["html"]
 
@@ -634,3 +650,72 @@ async def test_v2_extractors_avatars_and_archetype_routing():
     assert bv_doc.comments[0].ip_location == "广东"
     assert bv_doc.comments[0].likes == 42
     assert bv_doc.comments[0].created_at.startswith("2023-")
+
+    # 7. share_message ignores debounce-merged GIF/emoji noise before links
+    from deep_extract.bot import share_message
+
+    merged_wx = {
+        "processed_plain_text": "[表情包: ] [动图] GIF 200x200 · 62帧 · 1.9s 画面描述 https://mp.weixin.qq.com/s/abc"
+    }
+    _, only_wx = share_message(merged_wx)
+    assert only_wx is True
+    _, with_question = share_message({"processed_plain_text": "帮我看看 https://mp.weixin.qq.com/s/abc"})
+    assert with_question is False
+
+    # 8. Coolapk1s __NEXT_DATA__ parsing (gallery feed vs article feed)
+    cool_next_html = (
+        '<script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"feed":{"feedType":"feed","title":"竹本青的动态","message_title":"",'
+        '"username":"竹本青","userAvatar":"http://avatar.coolapk.com/u.jpg","dateline":1700000000,'
+        '"message":"第一段说明\\n<a class=\\"feed-link-tag\\">#今日热点#</a>",'
+        '"picArr":["http://image.coolapk.com/1.jpg","http://image.coolapk.com/2.jpg"],'
+        '"likenum":12,"replynum":3}}}}'
+        "</script>"
+    ).encode()
+    cool_net.fetch.return_value = Payload(
+        "https://www.coolapk1s.com/feed/75300004", cool_next_html, "text/html"
+    )
+    cool_next = await coolapk.extract(cool_target, cool_net, "coolapk1s", comments=0)
+    assert resolve_content_kind(cool_next) == "gallery"
+    assert cool_next.author == "竹本青"
+    assert cool_next.metadata["author_avatar"] == "http://avatar.coolapk.com/u.jpg"
+    assert len(cool_next.media) == 2
+    assert cool_next.metadata["tags"] == ["今日热点"]
+
+    # 9. Summary block renders inline markdown cleanly; X brand has no duplicate X text
+    summary_html = card(
+        x_doc,
+        [CardBlock(text="核心提炼 **重要结论**。", kind="summary", title="AI 摘要")],
+        1,
+        1,
+        "深读",
+    )
+    assert "<strong>重要结论</strong>" in summary_html and "**" not in summary_html
+    assert "brand-x_twitter'>" in summary_html
+    assert ">X</span>" not in summary_html
+    assert "border-left:3px solid var(--accent)" not in summary_html
+
+    # 10. GitHub top multi-language ratio bar while keeping single primary language in stats
+    gh_bar_html = card(
+        NormalizedDoc(
+            "gh_bar",
+            "github",
+            "https://github.com/a/b",
+            "https://github.com/a/b",
+            title="a/b",
+            author="a",
+            metadata={
+                "content_kind": "github",
+                "kind": "repo",
+                "language": "Python",
+                "language_bars": [{"name": "Python", "pct": 78.5}, {"name": "TypeScript", "pct": 21.5}],
+                "stars": 100,
+            },
+        ),
+        [CardBlock(text="简介", kind="markdown")],
+        1,
+        1,
+        "深读",
+    )
+    assert "class='gh-lang-bar'" in gh_bar_html
+    assert "width:78.5%" in gh_bar_html and "78.5%" not in gh_bar_html.split("<div class='gh-stats'>")[1]

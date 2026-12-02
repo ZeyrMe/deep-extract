@@ -264,6 +264,17 @@ class BotOptions(PluginConfigBase):
             "hint": "开启后只在群友单纯甩链接时安静发图卡，不会打断正常聊天，也不写进麦麦记忆。",
         },
     )
+    max_share_context_chars: int = Field(
+        100,
+        ge=0,
+        le=500,
+        description="发链接时顺带附言不超过此字数也会自动出卡片；超过则视作正常聊天不打断（0 表示仅纯链接触发）。",
+        json_schema_extra={
+            "label": "附言字数上限",
+            "order": 2,
+            "hint": "单位：字（默认 100 字）。比如顺手写两句感想带个链接会出卡，大段长文讨论带链接不打断聊天。",
+        },
+    )
     card_theme: Literal["platform", "minimal", "dark"] = Field(
         "platform",
         description="群聊卡片使用的配色和界面风格。",

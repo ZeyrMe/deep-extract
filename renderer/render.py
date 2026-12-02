@@ -80,13 +80,14 @@ async def render_cards(
                     theme=selected_theme,
                     avatar=avatar,
                 )
-                key = f"{doc.doc_id}_v3_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
+                key = f"{doc.doc_id}_v5_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
                 raw = await asyncio.to_thread(plugin.cache.read, "cards", key, "png")
                 if not raw:
                     response = await plugin.ctx.render.html2png(
                         html,
                         viewport={"width": 520, "height": 200},
                         device_scale_factor=2.0,
+                        full_page=True,
                         render_timeout_ms=15000,
                         allow_network=False,
                     )

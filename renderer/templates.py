@@ -178,8 +178,23 @@ LANG_COLORS = {
     "Java": "#b07219",
     "C++": "#f34b7d",
     "C": "#555555",
+    "C#": "#178600",
+    "HTML": "#e34c26",
+    "CSS": "#563d7c",
+    "SCSS": "#c6538c",
+    "Vue": "#41b883",
+    "Shell": "#89e051",
+    "Ruby": "#701516",
+    "PHP": "#4F5D95",
     "Swift": "#F05138",
     "Kotlin": "#A97BFF",
+    "Dart": "#00B4AB",
+    "Lua": "#000080",
+    "Dockerfile": "#384d54",
+    "Jupyter Notebook": "#DA5B0B",
+    "Makefile": "#427819",
+    "Markdown": "#083fa1",
+    "Other": "#8c959f",
 }
 
 _TS_LINE_RE = re.compile(r"^\[(\d{1,2}:\d{2}(?::\d{2})?)\]\s*(.+)$")
@@ -360,6 +375,8 @@ def _avatar_html(author: str, avatar_bytes: bytes, accent: str, size: int = 36) 
 def _brand_chip(platform: str, label_override: str = "") -> str:
     if platform == "xiaohongshu" and not label_override:
         return "<span class='xhs-wordmark'>小红书</span>"
+    if platform == "x_twitter" and not label_override:
+        return f"<span class='brand-chip brand-x_twitter'>{platform_icon('x_twitter', 16)}</span>"
     label = label_override or LABELS.get(platform, platform)
     return (
         f"<span class='brand-chip brand-{escape(platform)}'>"
@@ -544,33 +561,45 @@ def _render_block(block, archetype: str, skin: dict[str, str] | None = None) -> 
         return _render_bili_ai(block)
     if block.kind == "comments":
         return _render_comments(block, skin or SKINS["github"])
+    if block.kind == "summary":
+        return (
+            "<section class='summary-section'>"
+            f"<div class='summary-head'><span class='summary-mark'>{icon('sparkles', 14)}</span>"
+            f"<span>{escape(block.title or 'AI 摘要')}</span><span class='summary-tag'>速读</span></div>"
+            f"<div class='summary-body md-prose'>{render_markdown(block.text)}</div>"
+            "</section>"
+        )
     if block.kind == "callout":
         head = (
             f"<div class='sec-head'>{icon('bili_tv', 16)}<span class='sec-title'>{escape(block.title)}</span></div>"
             if block.title
             else ""
         )
-        body = "".join(f"<p class='prose-p'>{escape(p)}</p>" for p in block.text.split("\n\n") if p.strip())
+        body = "".join(
+            f"<p class='prose-p'>{_inline_md(escape(p)).replace(chr(10), '<br>')}</p>"
+            for p in block.text.split("\n\n")
+            if p.strip()
+        )
         return f"<section class='band-section'>{head}{body}</section>"
     if block.kind == "desc":
         return (
             "<section class='desc-section'>"
             "<div class='desc-label'>视频简介</div>"
-            f"<p class='desc-text'>{escape(block.text).replace(chr(10), '<br>')}</p>"
+            f"<p class='desc-text'>{_inline_md(escape(block.text)).replace(chr(10), '<br>')}</p>"
             "</section>"
         )
     if block.kind == "translation":
         return (
             "<div class='trans-section'>"
             f"<div class='trans-head'>{icon('languages', 13)}<span>{escape(block.title or '简中译文')}</span></div>"
-            f"<p class='trans-text'>{escape(block.text).replace(chr(10), '<br>')}</p>"
+            f"<p class='trans-text'>{_inline_md(escape(block.text)).replace(chr(10), '<br>')}</p>"
             "</div>"
         )
     if block.kind == "quote":
         title = f"<div class='quote-author'>{escape(block.title)}</div>" if block.title else ""
         return (
             "<div class='quote-card'>"
-            f"{title}<p class='quote-text'>{escape(block.text).replace(chr(10), '<br>')}</p>"
+            f"{title}<p class='quote-text'>{_inline_md(escape(block.text)).replace(chr(10), '<br>')}</p>"
             "</div>"
         )
     if block.kind == "markdown":
@@ -579,7 +608,9 @@ def _render_block(block, archetype: str, skin: dict[str, str] | None = None) -> 
     if not paragraphs:
         return ""
     cls = "social-p" if archetype == "social_feed" else ("gallery-p" if archetype == "gallery" else "prose-p")
-    return "".join(f"<p class='{cls}'>{escape(p).replace(chr(10), '<br>')}</p>" for p in paragraphs)
+    return "".join(
+        f"<p class='{cls}'>{_inline_md(escape(p)).replace(chr(10), '<br>')}</p>" for p in paragraphs
+    )
 
 
 def _render_video_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
@@ -784,6 +815,16 @@ def _render_github_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
     meta = doc.metadata or {}
     parts = [p for p in urlsplit(doc.url).path.strip("/").split("/") if p]
     repo_slug = "/".join(parts[:2]) if len(parts) >= 2 else (doc.author or "GitHub")
+    lang_bars = meta.get("language_bars") or []
+    lang_bar_html = ""
+    if isinstance(lang_bars, list) and lang_bars:
+        segs = "".join(
+            f"<span style='width:{item['pct']}%;background:{LANG_COLORS.get(str(item.get('name')), '#8c959f')}'></span>"
+            for item in lang_bars
+            if isinstance(item, dict) and item.get("pct")
+        )
+        if segs:
+            lang_bar_html = f"<div class='gh-lang-bar'>{segs}</div>"
     top_row = (
         "<div class='gh-top'>"
         f"<div class='author-left'>{_avatar_html(doc.author or repo_slug, avatar, skin['accent'], 24)}"
@@ -828,7 +869,10 @@ def _render_github_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
         if topics
         else ""
     )
-    return f"<header class='gh-head'>{top_row}{title}{pills_row}{stats_row}{topics_row}</header>"
+    return (
+        f"<header class='gh-head'>{lang_bar_html}"
+        f"<div class='gh-head-inner'>{top_row}{title}{pills_row}{stats_row}{topics_row}</div></header>"
+    )
 
 
 def card(doc, blocks, number, total, variant, *, truncated=False, theme="platform", avatar: bytes = b""):
@@ -853,7 +897,7 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         hero_html = "".join(_render_block(b, archetype, skin) for b in hero_blocks)
         header_html = f"{hero_html}{_render_video_header(doc, avatar, skin)}"
         body_html = "".join(_render_block(b, archetype, skin) for b in rest_blocks)
-        body_wrapped = body_html
+        body_wrapped = f"<div class='v-body'>{body_html}</div>"
     elif archetype == "gallery":
         hero_blocks = [b for idx, b in enumerate(blocks) if idx == 0 and b.image and b.is_hero]
         rest_blocks = blocks[len(hero_blocks) :]
@@ -890,11 +934,15 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         body_wrapped = f"<div class='a-body'>{prose_html}{stats_html}</div>{cmt_html}"
 
     note = "长文仅展示前段" if truncated else (f"{number}/{total}" if total > 1 else escape(variant))
+    src_label = (
+        escape(domain_text or "x.com")
+        if doc.platform == "x_twitter"
+        else escape(LABELS.get(doc.platform, doc.platform))
+        + (f" · {escape(domain_text)}" if domain_text else "")
+    )
     footer_html = (
         "<footer class='sheet-foot'>"
-        f"<span class='foot-src'>{platform_icon(doc.platform, 13)} {escape(LABELS.get(doc.platform, doc.platform))}"
-        + (f" · {escape(domain_text)}" if domain_text else "")
-        + "</span>"
+        f"<span class='foot-src'>{platform_icon(doc.platform, 13)} {src_label}</span>"
         f"<span class='foot-note'>{note}</span>"
         "</footer>"
     )
@@ -953,6 +1001,17 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".desc-section{padding:12px 18px 14px;border-top:1px solid var(--hairline)}"
         ".desc-label{font-size:12px;font-weight:700;color:var(--subtle);margin-bottom:4px}"
         ".desc-text{margin:0;font-size:13.5px;line-height:1.65;color:var(--muted)}"
+        ".v-body>.prose-p{padding:0 18px}.v-body>.prose-p:first-child{padding-top:12px;border-top:1px solid var(--hairline)}"
+        ".summary-section{margin:0 -18px 14px;padding:12px 18px;background:var(--soft);border-bottom:1px solid var(--hairline)}"
+        ".gh-body>.summary-section:first-child,.s-body>.summary-section:first-child{margin-top:-14px}"
+        ".a-body>.summary-section:first-child{margin-top:-16px}"
+        ".g-body>.summary-section:first-child{margin-top:-4px}"
+        ".v-body>.summary-section{margin:0;border-top:8px solid var(--band);border-bottom:1px solid var(--hairline)}"
+        ".summary-head{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;color:var(--accent);margin-bottom:6px}"
+        ".summary-mark{display:inline-flex}"
+        ".summary-tag{margin-left:auto;font-size:11px;font-weight:500;color:var(--subtle)}"
+        ".summary-body p{margin:0;font-size:14px;line-height:1.68;color:var(--text)}"
+        ".summary-body p+p{margin-top:6px}"
         # Comments (2-column mobile rows)
         ".cmt-list{border-top:1px solid var(--hairline)}"
         ".cmt-row{display:flex;align-items:flex-start;gap:10px;padding:11px 0;border-bottom:1px solid var(--hairline)}"
@@ -1009,7 +1068,10 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".prose-p{margin:0 0 12px;font-size:15px;line-height:1.82;color:var(--text);word-break:break-word}"
         ".inline-fig{margin:14px 0}.inline-fig img{width:100%;max-height:520px;object-fit:contain;border-radius:6px;display:block;background:var(--band)}"
         # GitHub layout
-        ".gh-head{padding:16px 18px 14px;border-bottom:1px solid var(--hairline)}"
+        ".gh-head{border-bottom:1px solid var(--hairline)}"
+        ".gh-lang-bar{display:flex;width:100%;height:6px;gap:1.5px;background:var(--page-bg);overflow:hidden}"
+        ".gh-lang-bar span{display:block;height:100%;min-width:2px}"
+        ".gh-head-inner{padding:15px 18px 14px}"
         ".gh-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}"
         ".gh-slug{font-size:14px;font-weight:600;color:var(--muted)}"
         ".gh-title{margin:0 0 10px;font-size:19px;font-weight:700;line-height:1.35;color:var(--text);word-break:break-word}"
@@ -1031,7 +1093,7 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".md-prose h2{font-size:16.5px;padding-bottom:4px;border-bottom:1px solid var(--hairline)}.md-prose h3{font-size:15px}.md-prose h4{font-size:14px}"
         ".md-prose p{margin:0 0 10px;font-size:14px;line-height:1.72;color:var(--text)}"
         ".md-prose ul{margin:6px 0 10px;padding-left:20px}.md-prose li{margin:4px 0;font-size:14px;line-height:1.65}"
-        ".md-prose blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid var(--hairline);color:var(--muted)}"
+        ".md-prose blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid var(--hairline);border-radius:0;color:var(--muted)}"
         ".md-prose code{padding:1px 5px;border-radius:4px;background:var(--band);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}"
         ".code-block{margin:10px 0;padding:11px 13px;border-radius:8px;background:var(--band);border:1px solid var(--hairline);overflow:hidden}"
         ".code-block code{background:transparent;padding:0;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word}"

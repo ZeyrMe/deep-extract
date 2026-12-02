@@ -72,7 +72,7 @@ def sent(receipt):
     return receipt is True or isinstance(receipt, dict) and receipt.get("sent") is True
 
 
-def share_message(message):
+def share_message(message, *, max_context_chars: int = 0):
     text = str(message.get("processed_plain_text") or "")[:24000]
     card_urls = []
     info = message.get("message_info") or {}
@@ -90,7 +90,6 @@ def share_message(message):
                     for key in ("jumpUrl", "qqdocurl", "contentJumpUrl", "url")
                     if isinstance(row.get(key), str)
                 )
-    remainder = ID_RE.sub("", URL_RE.sub("", text))
     simple_segments = message.get("raw_message") or []
     if isinstance(simple_segments, list):
         textual = [
@@ -100,7 +99,14 @@ def share_message(message):
         ]
         if len(textual) == 1 and "链接: " in textual[0]:
             card_urls.append(textual[0].rsplit("链接: ", 1)[-1])
-    return "\n".join([text, *card_urls]), bool(card_urls) or not re.search(r"\w", remainder)
+    probe_text = re.sub(r"\[(?:emoji|表情包[^]]*|动图|图片|image|动画表情)\]", "", text, flags=re.I)
+    probe_text = re.sub(r"GIF\s+\d+x\d+[\s\S]*?(?=https?://|$)", "", probe_text)
+    cleaned_remainder = ID_RE.sub("", URL_RE.sub("", probe_text))
+    context_len = len(re.sub(r"\s+", "", cleaned_remainder))
+    matched = bool(card_urls) or (
+        context_len == 0 if max_context_chars <= 0 else context_len <= max_context_chars
+    )
+    return "\n".join([text, *card_urls]), matched
 
 
 class BotMixin:
@@ -123,7 +129,7 @@ class BotMixin:
             return CONTINUE
         if chat.account_id and chat.account_id == chat.user_id:
             return CONTINUE
-        text, only_share = share_message(message)
+        text, only_share = share_message(message, max_context_chars=self.config.bot.max_share_context_chars)
         if text.lstrip().startswith(("/", "！", "!")):
             return CONTINUE
         targets = self.service.matches(text)[: self.config.limits.max_links]
@@ -295,8 +301,12 @@ class BotMixin:
         elif long:
             if doc.platform == "bilibili" and transcript_source == "subtitle":
                 main = [CardBlock(text=text, kind="callout", title="字幕提炼要点")]
+                if desc := doc.metadata.get("description"):
+                    main.append(CardBlock(text=str(desc)[:400], kind="desc"))
+            elif repository_home:
+                main = [CardBlock(text=text, kind="summary", title="AI 摘要")]
             else:
-                main = [CardBlock(text=text, kind=text_kind if doc.platform == "github" else "text")]
+                main = [CardBlock(text=text, kind="summary", title="AI 摘要"), *body]
         elif quote_data and doc.metadata.get("main_text"):
             q_author = str(quote_data.get("author") or "")
             q_handle = f"@{quote_data['handle']}" if quote_data.get("handle") else ""
@@ -309,6 +319,8 @@ class BotMixin:
                     title=q_title,
                 ),
             ]
+        elif archetype == "video":
+            main = [CardBlock(text=b.text, kind="desc") if not b.image else b for b in body]
         else:
             main = list(body)
 
@@ -375,7 +387,7 @@ class BotMixin:
             await render_cards(
                 self, doc, body, "完整正文", bot.max_pages, single_long=bot.long_image, avatar=avatar_bytes
             )
-            if long and bot.forward_full_text and not repository_home
+            if long and not bot.long_image and bot.forward_full_text and not repository_home
             else []
         )
         raw_images = (

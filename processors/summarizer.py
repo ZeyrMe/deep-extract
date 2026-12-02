@@ -37,14 +37,17 @@ async def summarize(plugin, doc, threshold: int, *, translate=False):
     fallback = doc.text[:threshold].rstrip() + "…"
     if not plugin.config.model.summarize:
         return fallback
-    instruction = "概括正文，保留事实、数字和结论，输出 5–8 条要点。"
+    instruction = (
+        "用一段话概括核心内容与结论，严格控制在 150 字以内（最多 2–3 句），"
+        "只保留关键事实，不要分条列举，不要使用标题或 Markdown 符号。"
+    )
     if translate:
         instruction += "直接用简体中文总结。"
     key = hashlib.sha256(f"{doc.doc_id}\n{instruction}\n{threshold}\n{doc.text}".encode()).hexdigest()
     cached = await asyncio.to_thread(plugin.cache.read, "summaries", key, "txt")
     if cached:
         return cached.decode()
-    result = await transform(plugin, doc.text, instruction, fallback)
+    result = await transform(plugin, doc.text, instruction, fallback, tokens=360)
     if result != fallback:
         await asyncio.to_thread(plugin.cache.write, "summaries", key, "txt", result.encode())
     return result

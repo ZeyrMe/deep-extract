@@ -72,6 +72,22 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             readme = README_DECORATION.sub("", decoded).strip()
         except (SourceError, binascii.Error, TypeError):
             pass
+        if not route:
+            try:
+                langs = await get(prefix + "/languages")
+                if isinstance(langs, dict):
+                    valid = [(str(k), v) for k, v in langs.items() if isinstance(v, int) and v > 0]
+                    total = sum(v for _, v in valid)
+                    if total > 0:
+                        bars = [
+                            {"name": name, "pct": round(size * 100 / total, 1)}
+                            for name, size in sorted(valid, key=lambda pair: pair[1], reverse=True)[:6]
+                        ]
+                        bars = [item for item in bars if item["pct"] >= 0.5]
+                        if bars:
+                            metadata["language_bars"] = bars
+            except (SourceError, OSError, TimeoutError, ValueError, TypeError):
+                pass
         description = (root.get("description") or "").strip()
         if description and not route:
             metadata["description"] = description

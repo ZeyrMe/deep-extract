@@ -8,6 +8,7 @@ config_version = "0.1.0"
 
 [bot]
 enabled = false
+max_share_context_chars = 100
 card_theme = "platform"
 long_image = true
 layout = "all_direct"

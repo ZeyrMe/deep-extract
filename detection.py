@@ -51,6 +51,22 @@ class LinkTarget:
     floor_target: str = ""
 
 
+_MIRROR_HOST_MAP = {
+    "vxbilibili.com": "www.bilibili.com",
+    "fxtwitter.com": "x.com",
+    "vxtwitter.com": "x.com",
+    "coolapk1s.com": "www.coolapk.com",
+    "fxzhihu.com": "www.zhihu.com",
+    "zhuanlan.fxzhihu.com": "zhuanlan.zhihu.com",
+}
+
+
+def _canonicalize_mirror_host(host: str) -> str:
+    lowered = host.lower()
+    bare = lowered.removeprefix("www.")
+    return _MIRROR_HOST_MAP.get(bare, lowered)
+
+
 def _clean_url(raw: str) -> str:
     value = raw.strip().strip(".,!?;:，。！？；：\"'")
     try:
@@ -66,11 +82,14 @@ def _clean_url(raw: str) -> str:
         or port not in {None, 80, 443}
     ):
         return ""
+    canonical_host = _canonicalize_mirror_host(host)
     query = parse_qsl(parts.query, keep_blank_values=True)
     kept = [
         (key, val) for key, val in query if key.lower() not in {"spm", "from", "share_source", "share_medium"}
     ]
-    return urlunsplit((parts.scheme, host, parts.path.rstrip("/") or "/", urlencode(kept), parts.fragment))
+    return urlunsplit(
+        (parts.scheme, canonical_host, parts.path.rstrip("/") or "/", urlencode(kept), parts.fragment)
+    )
 
 
 def domain(host: str, suffix: str) -> bool:

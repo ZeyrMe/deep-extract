@@ -45,3 +45,18 @@ def test_bare_id_and_floor_detection_flags():
     assert len(detect_links(text, allow_bare_bv=False, allow_bare_av=False, allow_cv=False)) == 1
     no_floor = detect_links("https://github.com/a/b/issues/1#issuecomment-2", allow_floor=False)[0]
     assert no_floor.floor_target == ""
+
+
+def test_mirror_urls_canonicalize_to_same_doc_id():
+    pairs = [
+        ("https://fxtwitter.com/jack/status/20", "https://x.com/jack/status/20"),
+        ("https://www.vxtwitter.com/jack/status/20", "https://x.com/jack/status/20"),
+        ("https://www.coolapk1s.com/feed/75300004", "https://www.coolapk.com/feed/75300004"),
+        ("https://vxbilibili.com/video/BV1xx411c7mD", "https://www.bilibili.com/video/BV1xx411c7mD"),
+        ("https://www.fxzhihu.com/question/1/answer/2", "https://www.zhihu.com/question/1/answer/2"),
+    ]
+    for mirror_url, upstream_url in pairs:
+        m = detect_links(mirror_url)[0]
+        u = detect_links(upstream_url)[0]
+        assert m.doc_id == u.doc_id
+        assert m.canonical_url == u.canonical_url
