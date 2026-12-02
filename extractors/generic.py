@@ -16,7 +16,9 @@ async def extract(target, network, *, platform=None, allowed_hosts=None, selecto
             value in allowed_hosts or any(value.endswith("." + item) for item in allowed_hosts)
         ),
     )
-    return article(target, response, selectors=selectors)
+    doc = article(target, response, selectors=selectors)
+    doc.metadata.setdefault("content_kind", "article")
+    return doc
 
 
 async def xiaoheihe(target, network):
@@ -77,11 +79,25 @@ async def xiaoheihe(target, network):
     ]
     from .base import document
 
+    user = link.get("user") or {}
+    avatar_url = user.get("avatar") or user.get("avater") or ""
+    metadata = {
+        "link_id": link_id,
+        "content_kind": "gallery" if media else "article",
+    }
+    if media:
+        metadata["social"] = True
+    if avatar_url:
+        metadata["author_avatar"] = str(avatar_url)
+    if link.get("link_award_num") is not None:
+        metadata["likes"] = link.get("link_award_num")
+    if link.get("comment_num") is not None:
+        metadata["replies"] = link.get("comment_num")
     return document(
         target,
         title=link.get("title") or "小黑盒帖子",
-        author=link.get("user", {}).get("username", ""),
+        author=user.get("username", ""),
         text=text,
         media=media[:20],
-        metadata={"link_id": link_id},
+        metadata=metadata,
     )

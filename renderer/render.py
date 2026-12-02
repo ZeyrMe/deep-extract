@@ -24,7 +24,7 @@ def split_tall(raw, *, max_height: int = 10000):
             return [raw]
         image = original.convert("RGB")
     sample = image.resize((max(12, image.width // 12), image.height))
-    outer_bg = image.getpixel((4, 4))
+    outer_bg = image.getpixel((4, max(0, image.height - 4)))
     text_fill = "#e6edf3" if sum(outer_bg) < 380 else "#253243"
     step = max(800, max_height - 300)
     output = []
@@ -51,7 +51,17 @@ def split_tall(raw, *, max_height: int = 10000):
     return result
 
 
-async def render_cards(plugin, doc, blocks, variant, max_pages, *, theme=None, single_long: bool = True):
+async def render_cards(
+    plugin,
+    doc,
+    blocks,
+    variant,
+    max_pages,
+    *,
+    theme=None,
+    single_long: bool = True,
+    avatar: bytes = b"",
+):
     selected_theme = theme or getattr(
         getattr(getattr(plugin, "config", None), "bot", None), "card_theme", "platform"
     )
@@ -68,8 +78,9 @@ async def render_cards(plugin, doc, blocks, variant, max_pages, *, theme=None, s
                     variant,
                     truncated=truncated and index == len(pages),
                     theme=selected_theme,
+                    avatar=avatar,
                 )
-                key = f"{doc.doc_id}_v2_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
+                key = f"{doc.doc_id}_v3_{hashlib.sha256(html.encode()).hexdigest()[:16]}_p{index}"
                 raw = await asyncio.to_thread(plugin.cache.read, "cards", key, "png")
                 if not raw:
                     response = await plugin.ctx.render.html2png(

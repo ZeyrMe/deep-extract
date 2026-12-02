@@ -38,6 +38,11 @@ def tweet_fields(row, depth=0, *, include_quote=True):
     translated = row.get("translation") or {}
     metadata = {key: row[key] for key in ("likes", "replies", "retweets", "views", "lang") if key in row}
     metadata["social"] = True
+    metadata["content_kind"] = "social_feed"
+    if author.get("avatar_url"):
+        metadata["author_avatar"] = str(author["avatar_url"])
+    if author.get("screen_name"):
+        metadata["author_handle"] = str(author["screen_name"])
     if isinstance(translated, dict) and translated.get("text"):
         metadata["translation_zh"] = translated["text"]
     if duration:
@@ -49,7 +54,11 @@ def tweet_fields(row, depth=0, *, include_quote=True):
         images.extend(nested["media"])
         if depth == 0:
             metadata["main_text"] = main_text
-            metadata["quote"] = {"kind": "引用", "author": nested["author"], "text": nested["text"]}
+            quote_payload = {"kind": "引用", "author": nested["author"], "text": nested["text"]}
+            nested_handle = nested["metadata"].get("author_handle")
+            if nested_handle:
+                quote_payload["handle"] = nested_handle
+            metadata["quote"] = quote_payload
     return dict(
         title="X 帖子",
         author=author.get("name") or author.get("screen_name") or "",

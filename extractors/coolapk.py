@@ -19,9 +19,14 @@ async def extract(target, network, source, comments=5):
     response = await network.fetch(
         "coolapk", f"https://{host}{parts.path}", allowed=lambda value: value == host
     )
-    doc = article(target, response, selectors="article, .feed-content, main")
+    doc = article(
+        target,
+        response,
+        selectors="article, .article-content, .feed-article, .feed-content, main",
+        avatar_selectors=".user-avatar img, .avatar img, .feed-author img",
+    )
+    soup = soup_for(response.body)
     if comments:
-        soup = soup_for(response.body)
         for row in soup.select(".comment-item, .reply-item, [data-comment-id]", limit=comments):
             body = row.select_one(".comment-content, .reply-content, .message")
             if body:
@@ -32,5 +37,12 @@ async def extract(target, network, source, comments=5):
                         body.get_text(" ", strip=True)[:900],
                     )
                 )
-    doc.metadata.update(social=True, source=source)
+    is_article = bool(soup.select_one(".article-content, .feed-article")) or (
+        len(doc.text) >= 600 and len(doc.blocks) >= 4 and doc.title not in {"", "酷安"}
+    )
+    doc.metadata.update(
+        content_kind="article" if is_article else "gallery",
+        social=not is_article,
+        source=source,
+    )
     return doc

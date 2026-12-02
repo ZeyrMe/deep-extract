@@ -68,6 +68,26 @@ async def xiaohongshu(target, network):
         ]
         info = row.get("interactInfo") or {}
         timestamp = row.get("time")
+        metadata = {
+            "social": True,
+            "content_kind": "video" if row.get("type") == "video" else "gallery",
+            "likes": info.get("likedCount"),
+            "replies": info.get("commentCount"),
+            "favorite": info.get("collectedCount"),
+        }
+        if info.get("shareCount") is not None:
+            metadata["shares"] = info.get("shareCount")
+        if author.get("avatar"):
+            metadata["author_avatar"] = str(author["avatar"])
+        if row.get("ipLocation"):
+            metadata["ip_location"] = str(row["ipLocation"])
+        tags = [
+            str(tag.get("name")).strip()
+            for tag in (row.get("tagList") or [])
+            if isinstance(tag, dict) and tag.get("name")
+        ][:6]
+        if tags:
+            metadata["tags"] = tags
         return document(
             target,
             title=row.get("title") or "小红书笔记",
@@ -75,15 +95,11 @@ async def xiaohongshu(target, network):
             text=row.get("desc") or "",
             media=media,
             published_at=iso(timestamp, divisor=1000),
-            metadata={
-                "social": True,
-                "likes": info.get("likedCount"),
-                "replies": info.get("commentCount"),
-                "favorite": info.get("collectedCount"),
-            },
+            metadata=metadata,
         )
     doc = article(target, response, selectors="#detail-desc, .note-scroller, article, main")
     doc.metadata["social"] = True
+    doc.metadata["content_kind"] = "gallery"
     return doc
 
 
@@ -114,6 +130,21 @@ async def douyin(target, network):
             if not row.get("images") and (url := first_url(video.get("play_addr") or video.get("playAddr"))):
                 media.append(MediaItem(url, "video"))
             stats = row.get("statistics") or {}
+            metadata = {
+                "social": True,
+                "content_kind": "gallery" if row.get("images") else "video",
+                "likes": stats.get("digg_count") or stats.get("diggCount"),
+                "replies": stats.get("comment_count") or stats.get("commentCount"),
+            }
+            avatar_url = first_url(author.get("avatar_thumb") or author.get("avatarThumb"))
+            if avatar_url:
+                metadata["author_avatar"] = avatar_url
+            collect = stats.get("collect_count") or stats.get("collectCount")
+            if collect is not None:
+                metadata["favorite"] = collect
+            share = stats.get("share_count") or stats.get("shareCount")
+            if share is not None:
+                metadata["shares"] = share
             return document(
                 target,
                 title="抖音图文" if row.get("images") else "抖音视频",
@@ -121,14 +152,11 @@ async def douyin(target, network):
                 text=row.get("desc") or "",
                 media=media,
                 published_at=iso(row.get("create_time") or row.get("createTime")),
-                metadata={
-                    "social": True,
-                    "likes": stats.get("digg_count") or stats.get("diggCount"),
-                    "replies": stats.get("comment_count") or stats.get("commentCount"),
-                },
+                metadata=metadata,
             )
     doc = article(target, response, selectors="[data-e2e='feed-video-desc'], .video-info, article, main")
     doc.metadata["social"] = True
+    doc.metadata["content_kind"] = "video"
     return doc
 
 
@@ -157,7 +185,29 @@ def iso(timestamp, divisor=1):
 
 async def zhihu(target, network, source="official"):
     response = await fetch_page(target, network, source=source)
-    return article(target, response, selectors=".RichContent-inner, .Post-RichTextContainer, article, main")
+    doc = article(
+        target,
+        response,
+        selectors=".RichContent-inner, .Post-RichTextContainer, article, main",
+        avatar_selectors=".AuthorInfo-avatar, .Avatar, [rel=author] img",
+    )
+    path = urlsplit(target.url).path
+    if "/pin/" in path:
+        doc.metadata["content_kind"] = "social_feed"
+        doc.metadata["social"] = True
+    elif "/p/" in path:
+        doc.metadata["content_kind"] = "article"
+        doc.metadata["zhihu_kind"] = "column"
+    else:
+        doc.metadata["content_kind"] = "article"
+        doc.metadata["zhihu_kind"] = "answer"
+    soup = soup_for(response.body)
+    badge = soup.select_one(".AuthorInfo-badgeText")
+    if badge:
+        bio = badge.get_text(" ", strip=True)[:80]
+        if bio:
+            doc.metadata["author_bio"] = bio
+    return doc
 
 
 async def nga(target, network):
@@ -176,6 +226,7 @@ async def nga(target, network):
             data = row.get("data") or {}
             thread = data.get("__T") or {}
             forum_info = data.get("__F") or {}
+            users = data.get("__U") or {}
             replies = data.get("__R") or []
             if isinstance(replies, dict):
                 replies = list(replies.values())
@@ -188,13 +239,20 @@ async def nga(target, network):
                 post = replies[0]
                 text = plain(post.get("content"))
                 if text:
-                    metadata = {}
+                    metadata = {"content_kind": "article"}
                     if isinstance(forum_info, dict) and forum_info.get("name"):
                         metadata["forum_name"] = str(forum_info["name"])
                     if post.get("lou") is not None:
                         metadata["floor"] = str(post["lou"])
                     if thread.get("replies") is not None:
                         metadata["replies"] = thread.get("replies")
+                    user_info = (
+                        users.get(str(post.get("authorid") or "")) if isinstance(users, dict) else None
+                    )
+                    if isinstance(user_info, dict):
+                        avatar = user_info.get("avatar")
+                        if isinstance(avatar, str) and avatar.startswith(("http://", "https://")):
+                            metadata["author_avatar"] = avatar
                     return document(
                         target,
                         title=plain(thread.get("subject")) or "NGA 帖子",
@@ -205,17 +263,23 @@ async def nga(target, network):
                     )
             if target.floor_target:
                 raise SourceError("floor_unavailable")
-    return article(target, response, selectors=".post-content, .d_post_content, .rich-content, article, main")
+    doc = article(target, response, selectors=".post-content, .d_post_content, .rich-content, article, main")
+    doc.metadata["content_kind"] = "article"
+    return doc
 
 
 async def tieba(target, network):
     response = await fetch_page(target, network)
-    return article(target, response, selectors=".d_post_content, .p_content, article, main")
+    doc = article(target, response, selectors=".d_post_content, .p_content, article, main")
+    doc.metadata["content_kind"] = "article"
+    return doc
 
 
 async def douban(target, network):
     response = await fetch_page(target, network)
-    return article(target, response, selectors=".rich-content, .topic-content, #link-report, article, main")
+    doc = article(target, response, selectors=".rich-content, .topic-content, #link-report, article, main")
+    doc.metadata["content_kind"] = "article"
+    return doc
 
 
 forum = nga

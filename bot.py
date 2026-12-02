@@ -17,22 +17,16 @@ from .processors.language import language
 from .processors.summarizer import summarize, transform
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
-from .renderer.templates import format_duration
+from .renderer.templates import format_duration, resolve_content_kind
 from .runtime import optional_api
 
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
 NO_HISTORY = {"storage_message": False, "sync_to_maisaka_history": False, "return_details": True}
-GALLERY_PLATFORMS = {"xiaohongshu", "coolapk", "xiaoheihe"}
-SOCIAL_IMAGE_PLATFORMS = {"xiaohongshu", "coolapk", "xiaoheihe", "weibo", "x_twitter"}
 
 
 def is_social_gallery(doc) -> bool:
-    return (
-        doc.platform in SOCIAL_IMAGE_PLATFORMS
-        or (doc.platform == "bilibili" and doc.metadata.get("kind") == "dynamic")
-        or bool(doc.metadata.get("social"))
-    )
+    return resolve_content_kind(doc) in {"gallery", "social_feed"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,8 +248,18 @@ class BotMixin:
         description = doc.metadata.get("description") if repository_home else None
         if long and description and not text.startswith(description):
             text = f"{description}\n\n{text}"
+        archetype = resolve_content_kind(doc)
         social_gallery = is_social_gallery(doc)
         inline = {block.url for block in doc.blocks if block.kind == "image"} if not social_gallery else set()
+        avatar_bytes = b""
+        avatar_url = str(doc.metadata.get("author_avatar") or "")
+        if avatar_url.startswith(("http://", "https://")) and hasattr(self, "media") and self.media:
+            try:
+                avatar_bytes, _ = await self.media.image(
+                    doc.platform, avatar_url, doc.url, maximum=(160, 160)
+                )
+            except (SourceError, OSError, TimeoutError):
+                avatar_bytes = b""
         pictures = {}
         for item in doc.media:
             if item.kind != "image" or item.url in pictures:
@@ -280,49 +284,58 @@ class BotMixin:
             else:
                 body = [CardBlock(text=part) for part in doc.text.split("\n\n")]
 
-        duration_label = format_duration(doc.metadata.get("duration")) if doc.platform == "bilibili" else ""
+        duration_label = format_duration(doc.metadata.get("duration") or doc.metadata.get("video_duration"))
         quote_data = doc.metadata.get("quote") if isinstance(doc.metadata.get("quote"), dict) else None
 
         if video_ai:
-            main = [CardBlock(text=text, kind="callout", title="B 站 AI 视频要点")]
+            main = [CardBlock(text=text, kind="bili_ai", title="AI 视频总结")]
             desc = doc.metadata.get("description")
             if desc:
-                main.append(CardBlock(text=str(desc)[:400]))
+                main.append(CardBlock(text=str(desc)[:400], kind="desc"))
         elif long:
             if doc.platform == "bilibili" and transcript_source == "subtitle":
                 main = [CardBlock(text=text, kind="callout", title="字幕提炼要点")]
             else:
                 main = [CardBlock(text=text, kind=text_kind if doc.platform == "github" else "text")]
         elif quote_data and doc.metadata.get("main_text"):
+            q_author = str(quote_data.get("author") or "")
+            q_handle = f"@{quote_data['handle']}" if quote_data.get("handle") else ""
+            q_title = " · ".join(filter(None, [str(quote_data.get("kind") or "引用"), q_author, q_handle]))
             main = [
                 CardBlock(text=str(doc.metadata["main_text"])),
                 CardBlock(
                     text=str(quote_data.get("text") or ""),
                     kind="quote",
-                    title=f"{quote_data.get('kind', '引用')} · {quote_data.get('author', '')}".strip(" ·"),
+                    title=q_title,
                 ),
             ]
         else:
             main = list(body)
 
-        if cover and doc.platform == "bilibili" and duration_label:
-            raw, (_, height) = pictures[cover]
-            main.insert(0, CardBlock(image=raw, height=height, kind="image", duration=duration_label))
         if translation and translation != doc.text:
             main.append(CardBlock(text=translation, kind="translation", title="简中译文"))
-        if cover and not (doc.platform == "bilibili" and duration_label):
+
+        if archetype == "video" and cover:
             raw, (_, height) = pictures[cover]
-            if doc.platform in GALLERY_PLATFORMS:
-                main.insert(
-                    0,
-                    CardBlock(image=raw, height=height, kind="image", is_hero=True, total_images=total_pics),
+            main.insert(0, CardBlock(image=raw, height=height, kind="image", duration=duration_label))
+        elif archetype == "gallery" and cover:
+            raw, (_, height) = pictures[cover]
+            main.insert(
+                0,
+                CardBlock(image=raw, height=height, kind="image", is_hero=True, total_images=total_pics),
+            )
+        elif archetype == "social_feed" and pictures:
+            main.append(
+                CardBlock(
+                    images=tuple(raw for raw, _ in list(pictures.values())[:9]),
+                    kind="media_grid",
+                    total_images=total_pics,
                 )
-            elif social_gallery:
-                main.append(
-                    CardBlock(image=raw, height=height, kind="image", is_hero=True, total_images=total_pics)
-                )
-            elif long or cover not in inline:
-                main.append(CardBlock(image=raw, height=height, kind="image"))
+            )
+        elif cover and (long or cover not in inline):
+            raw, (_, height) = pictures[cover]
+            main.append(CardBlock(image=raw, height=height, kind="image"))
+
         if doc.comments and not doc.floor_target:
             main.append(
                 CardBlock(
@@ -332,9 +345,13 @@ class BotMixin:
                 )
             )
         title = "内容概要" if (long or video_ai) else "深读"
-        primary = await render_cards(self, doc, main, title, bot.max_pages, single_long=bot.long_image)
+        primary = await render_cards(
+            self, doc, main, title, bot.max_pages, single_long=bot.long_image, avatar=avatar_bytes
+        )
         originals = (
-            await render_cards(self, doc, body, "完整正文", bot.max_pages, single_long=bot.long_image)
+            await render_cards(
+                self, doc, body, "完整正文", bot.max_pages, single_long=bot.long_image, avatar=avatar_bytes
+            )
             if long and bot.forward_full_text and not repository_home
             else []
         )

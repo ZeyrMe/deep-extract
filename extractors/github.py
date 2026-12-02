@@ -44,12 +44,16 @@ async def extract(target, network, base="https://api.github.com", token="", comm
     ):
         raise SourceError("repository_not_public")
     metadata = {
+        "content_kind": "github",
         "stars": root.get("stargazers_count"),
         "forks": root.get("forks_count"),
         "language": root.get("language"),
         "license": (root.get("license") or {}).get("spdx_id"),
         "updated_at": root.get("updated_at"),
     }
+    owner_avatar = (root.get("owner") or {}).get("avatar_url") or ""
+    if owner_avatar:
+        metadata["author_avatar"] = owner_avatar
     topics = root.get("topics")
     if isinstance(topics, list) and topics:
         metadata["topics"] = [str(item) for item in topics[:5] if isinstance(item, str)]
@@ -95,6 +99,9 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         data = await get(f"{prefix}/releases/{release_path}")
         metadata["kind"] = "release"
         metadata["tag"] = data.get("tag_name")
+        release_avatar = (data.get("author") or {}).get("avatar_url") or ""
+        if release_avatar:
+            metadata["author_avatar"] = release_avatar
         return document(
             target,
             title=data.get("name") or data.get("tag_name") or repo,
@@ -116,6 +123,16 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         state=state,
         merged=merged,
     )
+    user_avatar = (row.get("user") or {}).get("avatar_url") or ""
+    if user_avatar:
+        metadata["author_avatar"] = user_avatar
+    labels = [
+        str(lbl["name"]) for lbl in (row.get("labels") or [])[:4] if isinstance(lbl, dict) and lbl.get("name")
+    ]
+    if labels:
+        metadata["labels"] = labels
+    if row.get("comments") is not None:
+        metadata["comments_count"] = row.get("comments")
     author = (row.get("user") or {}).get("login", "")
     published = row.get("created_at") or ""
     text = row.get("body") or ""
@@ -126,6 +143,9 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         expected = f"{prefix}/issues/{number}".lower()
         if urlsplit(comment.get("issue_url", "")).path.lower() != expected:
             raise SourceError("floor_unavailable")
+        floor_avatar = (comment.get("user") or {}).get("avatar_url") or ""
+        if floor_avatar:
+            metadata["author_avatar"] = floor_avatar
         author, published, text = (
             (comment.get("user") or {}).get("login", ""),
             comment.get("created_at") or "",

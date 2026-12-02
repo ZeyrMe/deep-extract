@@ -28,6 +28,17 @@ def plain(value) -> str:
     return soup_for(str(value or "")).get_text(" ", strip=True)
 
 
+def _normalize_url(raw: str, base_url: str) -> str:
+    value = str(raw or "").strip()
+    if not value or value.startswith("data:"):
+        return ""
+    if value.startswith("//"):
+        value = "https:" + value
+    else:
+        value = urljoin(base_url, value)
+    return value if value.startswith(("http://", "https://")) else ""
+
+
 def blocks_for(element, base_url: str):
     blocks = []
     media = []
@@ -51,8 +62,8 @@ def blocks_for(element, base_url: str):
             return
         if node.name == "img":
             source = node.get("data-src") or node.get("data-original") or node.get("src")
-            url = urljoin(base_url, source) if source else ""
-            if url.startswith(("http://", "https://")) and len(media) < 40:
+            url = _normalize_url(source, base_url)
+            if url and len(media) < 40:
                 flush()
                 alt = node.get("alt", "")
                 blocks.append(ContentBlock("image", url=url, alt=alt))
@@ -77,6 +88,7 @@ def article(
     selectors="article, main, [role=main]",
     title_selectors="h1",
     author_selectors="[rel=author], .author",
+    avatar_selectors=".user-avatar img, .avatar img, [rel=author] img",
     og=True,
 ):
     sample = response.body[:40000].lower()
@@ -105,6 +117,16 @@ def article(
     author = meta("author", "article:author") or (
         author_node.get_text(" ", strip=True) if author_node else ""
     )
+    avatar_url = ""
+    if avatar_selectors:
+        avatar_node = soup.select_one(avatar_selectors)
+        if avatar_node:
+            img = avatar_node if avatar_node.name == "img" else avatar_node.select_one("img")
+            if img:
+                avatar_url = _normalize_url(
+                    img.get("data-src") or img.get("data-original") or img.get("src") or "",
+                    response.url,
+                )
     time = soup.select_one("time[datetime]")
     published = meta("article:published_time") or (str(time["datetime"]) if time else "")
     root = soup.select_one(selectors)
@@ -122,7 +144,12 @@ def article(
     if not text and not media and not description:
         raise SourceError("content_unavailable")
     if not media and not target.floor_target and meta("og:image"):
-        media = [MediaItem(urljoin(response.url, meta("og:image")))]
+        og_img = _normalize_url(meta("og:image"), response.url)
+        if og_img:
+            media = [MediaItem(og_img)]
+    metadata = {"partial": not bool(root)}
+    if avatar_url:
+        metadata["author_avatar"] = avatar_url
     return document(
         target,
         title=title,
@@ -131,7 +158,7 @@ def article(
         text=text or description,
         blocks=blocks,
         media=media,
-        metadata={"partial": not bool(root)},
+        metadata=metadata,
     )
 
 

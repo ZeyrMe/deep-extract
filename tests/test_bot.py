@@ -320,7 +320,7 @@ async def test_bilibili_ai_summary_card_and_duration_badge(monkeypatch):
     await plugin.send_doc(doc, "stream")
     blocks = render.await_args.args[2]
     assert blocks[0].kind == "image" and blocks[0].duration == "02:05"
-    assert blocks[1].kind == "callout" and blocks[1].title == "B 站 AI 视频要点"
+    assert blocks[1].kind == "bili_ai" and blocks[1].title == "AI 视频总结"
     assert "[01:05] 章节一" in blocks[1].text
 
 
@@ -341,11 +341,11 @@ def test_platform_skins_themes_and_dynamic_split_tall():
         2,
         "深读",
     )
-    assert "pill-purple'>Merged" in gh_html
+    assert "pill-purple'" in gh_html and "Merged</span>" in gh_html
     assert "<h3>Header</h3>" in gh_html
     assert "&lt;xss&gt;" in gh_html and "<script>" not in gh_html
     cont_html = card(gh, [CardBlock(text="next")], 2, 2, "深读")
-    assert "cont-head" in cont_html and ">Merged<" not in cont_html
+    assert "cont-head" in cont_html and "Merged</span>" not in cont_html
 
     nga_doc = NormalizedDoc(
         "n1",
@@ -356,7 +356,7 @@ def test_platform_skins_themes_and_dynamic_split_tall():
         metadata={"forum_name": "议事厅", "floor": "5"},
     )
     nga_html = card(nga_doc, [CardBlock(text="正文")], 1, 1, "深读")
-    assert "#fff8e6" in nga_html and "议事厅 · #5" in nga_html
+    assert "#fff8e6" in nga_html and "#5楼" in nga_html and "议事厅" in nga_html
 
     wb_doc = NormalizedDoc(
         "w1", "weibo", "https://m.weibo.cn/status/1", "https://m.weibo.cn/status/1", author="Alice"
@@ -373,7 +373,7 @@ def test_platform_skins_themes_and_dynamic_split_tall():
         "深读",
         theme="dark",
     )
-    assert "#0d1117" in wb_html and "quote-card" in wb_html and "translation-box" in wb_html
+    assert "#0d1117" in wb_html and "quote-card" in wb_html and "trans-section" in wb_html
 
     tall = Image.new("RGB", (600, 4500), "#161b22")
     raw = io.BytesIO()
@@ -458,3 +458,112 @@ def test_all_platforms_have_svg_icons_and_clean_chinese_labels():
             assert label and label != field_name, (sec_name, field_name)
             if not meta.get("hidden"):
                 assert len(label) <= 14, (sec_name, field_name, label)
+
+
+@pytest.mark.asyncio
+async def test_v2_extractors_avatars_and_archetype_routing():
+    from deep_extract.extractors import bilibili, coolapk, wechat, x_twitter
+    from deep_extract.network import Payload
+    from deep_extract.renderer.icons import BILI_TV_BODY
+    from deep_extract.renderer.templates import resolve_content_kind
+
+    # 1. WeChat article vs 小绿书贴图号 (item_show_type == 8)
+    wx_gal_target = detect_links("https://mp.weixin.qq.com/s/picnote")[0]
+    wx_gal_html = (
+        '<h1 id="activity-name">春日随拍</h1>'
+        '<span id="js_name">摄影手记</span>'
+        '<script>var round_head_img = "https://wx.qlogo.cn/head.jpg";'
+        'var ct = "1700000000"; var item_show_type = "8";'
+        "var picture_page_info_list = [{cdn_url: 'https://mmbiz.qpic.cn/1.jpg'}, "
+        "{cdn_url: 'https://mmbiz.qpic.cn/2.jpg'}];</script>"
+    ).encode()
+    wx_net = AsyncMock()
+    wx_net.fetch.return_value = Payload(wx_gal_target.url, wx_gal_html, "text/html")
+    wx_doc = await wechat.extract(wx_gal_target, wx_net)
+    assert resolve_content_kind(wx_doc) == "gallery"
+    assert wx_doc.metadata["author_avatar"] == "https://wx.qlogo.cn/head.jpg"
+    assert len(wx_doc.media) == 2
+    assert wx_doc.published_at.startswith("2023-")
+
+    # Strict no-fake-metrics rule on WeChat article
+    wx_art_html = card(
+        NormalizedDoc(
+            "wa",
+            "wechat",
+            "https://mp.weixin.qq.com/s/art",
+            "https://mp.weixin.qq.com/s/art",
+            title="公众号文章",
+            author="编辑部",
+            text="纯净阅读",
+            metadata={"content_kind": "article"},
+        ),
+        [CardBlock(text="纯净阅读")],
+        1,
+        1,
+        "深读",
+    )
+    assert "<div class='hair-stats'>" not in wx_art_html
+    assert "av-init" in wx_art_html
+
+    # 2. Bilibili CV vs Opus dynamic
+    cv_target = detect_links("https://www.bilibili.com/read/cv12345")[0]
+    opus_target = detect_links("https://www.bilibili.com/opus/98765")[0]
+    bili_html = (
+        '<img class="up-face-image" src="//i0.hdslb.com/bfs/face/up.jpg">'
+        '<span class="up-name">UP</span><div class="article-holder"><p>正文内容</p></div>'
+    ).encode()
+    bili_net = AsyncMock()
+    bili_net.fetch.return_value = Payload(cv_target.url, bili_html, "text/html")
+    cv_doc = await bilibili.extract(cv_target, bili_net)
+    assert resolve_content_kind(cv_doc) == "article"
+    assert cv_doc.metadata["author_avatar"] == "https://i0.hdslb.com/bfs/face/up.jpg"
+
+    bili_net.fetch.return_value = Payload(opus_target.url, bili_html, "text/html")
+    opus_doc = await bilibili.extract(opus_target, bili_net)
+    assert resolve_content_kind(opus_doc) == "social_feed"
+
+    # 3. Coolapk photo feed vs long article
+    cool_target = detect_links("https://www.coolapk.com/feed/12345")[0]
+    cool_net = AsyncMock()
+    cool_net.fetch.return_value = Payload(
+        cool_target.url,
+        '<div class="feed-content"><p>短动态配图</p></div>'.encode(),
+        "text/html",
+    )
+    cool_feed = await coolapk.extract(cool_target, cool_net, "coolapk", comments=0)
+    assert resolve_content_kind(cool_feed) == "gallery"
+
+    cool_net.fetch.return_value = Payload(
+        cool_target.url,
+        '<h1>长评测</h1><div class="article-content"><p>评测正文</p></div>'.encode(),
+        "text/html",
+    )
+    cool_art = await coolapk.extract(cool_target, cool_net, "coolapk", comments=0)
+    assert resolve_content_kind(cool_art) == "article"
+    assert cool_art.metadata["social"] is False
+
+    # 4. X handle + avatar + media_grid + Bilibili TV AI icon
+    x_target = detect_links("https://x.com/karpathy/status/123456")[0]
+    x_net = AsyncMock()
+    x_net.fetch.return_value = Payload(
+        x_target.url,
+        b'{"tweet":{"text":"Hello","author":{"name":"Andrej","screen_name":"karpathy","avatar_url":"https://pbs.twimg.com/a.jpg"},"likes":99}}',
+        "application/json",
+    )
+    x_doc = await x_twitter.extract(x_target, x_net, "fxtwitter")
+    assert x_doc.metadata["author_handle"] == "karpathy"
+    assert x_doc.metadata["author_avatar"] == "https://pbs.twimg.com/a.jpg"
+    avatar_buf = io.BytesIO()
+    Image.new("RGB", (64, 64), "#336699").save(avatar_buf, format="JPEG")
+    x_html = card(x_doc, [CardBlock(text="Hello")], 1, 1, "深读", avatar=avatar_buf.getvalue())
+    assert "@karpathy" in x_html and "data:image/jpeg;base64," in x_html
+
+    bili_ai_html = card(
+        NormalizedDoc("bv1", "bilibili", "https://www.bilibili.com/video/BV1xx411c7mD", "", title="视频"),
+        [CardBlock(text="一句话总结\n\n[00:12] 核心段落", kind="bili_ai", title="AI 视频总结")],
+        1,
+        1,
+        "深读",
+    )
+    assert BILI_TV_BODY in bili_ai_html
+    assert "9.937 15.5" not in bili_ai_html  # no sparkles SVG in Bilibili AI summary

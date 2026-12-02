@@ -190,6 +190,15 @@ async def mirror(target, network):
     return article(target, response, selectors="article, main")
 
 
+def _https_url(raw: str) -> str:
+    value = str(raw or "").strip()
+    if value.startswith("//"):
+        value = "https:" + value
+    elif value.startswith("http://"):
+        value = "https://" + value[7:]
+    return value if value.startswith(("http://", "https://")) else ""
+
+
 async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, subtitle=True):
     parts = urlsplit(target.url)
     match = re.fullmatch(r"/video/([^/]+)", parts.path)
@@ -199,12 +208,19 @@ async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, 
             target.url,
             allowed=lambda host: host == "bilibili.com" or host.endswith(".bilibili.com"),
         )
-        return article(
+        doc = article(
             target,
             response,
             selectors=".article-holder, #read-article-holder, .opus-module-content, article, main",
             author_selectors=".up-name, .opus-module-author__name, [rel=author]",
+            avatar_selectors=".up-face-image, .opus-module-author__avatar img, .bili-avatar-img",
         )
+        if parts.hostname == "t.bilibili.com" or "/opus/" in parts.path:
+            doc.metadata["content_kind"] = "social_feed"
+            doc.metadata["social"] = True
+        else:
+            doc.metadata["content_kind"] = "article"
+        return doc
     aid = video_aid(match[1])
     if not aid:
         raise SourceError("invalid_bilibili_id")
@@ -344,6 +360,7 @@ async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, 
 
     stats = dict(row.get("stat") or {})
     stats.update(
+        content_kind="video",
         aid=aid,
         bvid=bvid,
         duration=selected_page.get("duration") or row.get("duration"),
@@ -354,6 +371,9 @@ async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, 
         part_title=part_title if len(pages) > 1 else "",
         pages_count=len(pages),
     )
+    avatar_url = _https_url((row.get("owner") or {}).get("face") or "")
+    if avatar_url:
+        stats["author_avatar"] = avatar_url
 
     doc_summary = ""
     if transcript_source == "bili_ai":

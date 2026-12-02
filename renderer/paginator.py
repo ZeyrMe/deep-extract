@@ -11,6 +11,7 @@ BOUNDARIES = (re.compile(r"\n+"), re.compile(r"[。！？；]+|[.!?;](?=\s)"), r
 class CardBlock:
     text: str = ""
     image: bytes = b""
+    images: tuple[bytes, ...] = ()
     height: int = 0
     kind: str = "text"
     title: str = ""
@@ -45,11 +46,13 @@ def paginate(blocks, max_pages, budget=1350):
     for block in blocks:
         chunks = (
             [block]
-            if block.image
+            if (block.image or block.images)
             else list(text_chunks(block.text, kind=block.kind, title=block.title, meta=block.meta))
         )
         for chunk in chunks:
-            if chunk.image:
+            if chunk.images:
+                size = 380
+            elif chunk.image:
                 size = min(chunk.height, 900) + 24
             else:
                 extra = 56 if chunk.title else 12

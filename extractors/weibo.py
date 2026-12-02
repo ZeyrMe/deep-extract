@@ -16,18 +16,22 @@ async def extract(target, network, *, include_quote=True):
             "https://weibo.com/ttarticle/p/show?" + urlencode({"id": article_id}),
             allowed=lambda host: host in {"weibo.com", "www.weibo.com"},
         )
-        return article(
+        doc = article(
             target,
             page,
             selectors=".WB_editor_iframe_new, article, .article-content",
             title_selectors=".WB_artical .title, h1",
             author_selectors=".WB_artical .author1, [rel=author], .author",
         )
+        doc.metadata["content_kind"] = "article"
+        return doc
     identity = weibo_mid(target.url)
     if not identity:
         host = urlsplit(target.url).hostname
         page = await network.fetch("weibo", target.url, allowed=lambda value: value == host)
-        return article(target, page, selectors="article, .WB_detail, .article-content, main")
+        doc = article(target, page, selectors="article, .WB_detail, .article-content, main")
+        doc.metadata["content_kind"] = "article"
+        return doc
     host = "m.weibo.cn"
     headers = {"Referer": "https://m.weibo.cn/", "Accept": "application/json"}
 
@@ -79,11 +83,22 @@ async def extract(target, network, *, include_quote=True):
         pass
     metadata = {
         "social": True,
+        "content_kind": "social_feed",
         "mid": identity,
         "likes": row.get("attitudes_count"),
         "replies": row.get("comments_count"),
         "retweets": row.get("reposts_count"),
     }
+    user = row.get("user") or {}
+    avatar_url = user.get("avatar_hd") or user.get("profile_image_url") or ""
+    if avatar_url:
+        metadata["author_avatar"] = str(avatar_url)
+    ip_location = str(row.get("region_name") or "").removeprefix("发布于 ").strip()
+    if ip_location:
+        metadata["ip_location"] = ip_location
+    device = plain(row.get("source") or "")
+    if device:
+        metadata["source_device"] = device
     if quote_info:
         metadata["main_text"] = main_text
         metadata["quote"] = quote_info
