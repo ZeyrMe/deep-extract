@@ -719,3 +719,9 @@ async def test_v2_extractors_avatars_and_archetype_routing():
     )
     assert "class='gh-lang-bar'" in gh_bar_html
     assert "width:78.5%" in gh_bar_html and "78.5%" not in gh_bar_html.split("<div class='gh-stats'>")[1]
+
+    # 11. PlatformToggles boolean switches drive sources.enabled_platforms
+    cfg_toggled = Config(platforms={"zhihu": False, "tieba": False})
+    assert "zhihu" not in cfg_toggled.sources.enabled_platforms
+    assert "tieba" not in cfg_toggled.sources.enabled_platforms
+    assert "bilibili" in cfg_toggled.sources.enabled_platforms

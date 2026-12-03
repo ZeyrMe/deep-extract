@@ -24,8 +24,23 @@ enabled_platforms = []
 floor_summary_threshold = 600
 max_pages = 12
 
+[platforms]
+bilibili = true
+github = true
+xiaohongshu = true
+wechat = true
+x_twitter = true
+weibo = true
+coolapk = true
+xiaoheihe = true
+douyin = true
+zhihu = true
+nga = true
+tieba = true
+douban = true
+
 [sources]
-enabled_platforms = ["bilibili", "github", "xiaoheihe", "coolapk", "wechat", "x_twitter", "xiaohongshu", "weibo", "douyin", "zhihu", "nga", "tieba", "douban"]
+enabled_platforms = ["bilibili", "github", "xiaohongshu", "wechat", "x_twitter", "weibo", "coolapk", "xiaoheihe", "douyin", "zhihu", "nga", "tieba", "douban"]
 bilibili_sources = ["official", "vxbilibili", "external"]
 bilibili_sessdata_env = ""
 github_sources = ["https://api.github.com"]

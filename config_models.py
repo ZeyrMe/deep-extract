@@ -398,12 +398,10 @@ class BotOptions(PluginConfigBase):
     )
     enabled_platforms: list[str] = Field(
         default_factory=list,
-        description="只允许这些平台在群里自动发卡片；留空则按「平台与备用源」全部生效。",
+        description="旧版群聊卡片平台限制列表",
         json_schema_extra={
             "label": "仅这些平台发卡片",
-            "order": 13,
-            "placeholder": "留空表示所有支持的平台都会发卡片；可填 bilibili、xiaohongshu 等",
-            "hint": "未填在这里的平台，麦麦聊天时依然能自己查询，只是不在群里自动发卡片。",
+            "hidden": True,
         },
     )
     floor_summary_threshold: int = Field(
@@ -450,11 +448,10 @@ class Sources(PluginConfigBase):
             "tieba",
             "douban",
         ],
-        description="总开关：允许识别和读取哪些网站平台，删掉不想要的即可停用。",
+        description="旧版启用平台列表（请使用「启用的平台」开关页）",
         json_schema_extra={
             "label": "启用的平台列表",
-            "placeholder": "保留需要支持的平台代号",
-            "hint": "支持：bilibili、github、xiaoheihe、coolapk、wechat、x_twitter、xiaohongshu、weibo、douyin、zhihu、nga、tieba、douban。",
+            "hidden": True,
         },
     )
     bilibili_sources: list[Literal["official", "vxbilibili", "external"]] = Field(
@@ -640,6 +637,56 @@ class NetworkOptions(PluginConfigBase):
         return self
 
 
+class PlatformToggles(PluginConfigBase):
+    """逐个开关需要识别与出卡的网站平台；关闭后对应链接不再解析或自动发图卡。"""
+
+    __ui_label__ = "启用的平台"
+    __ui_icon__ = "sliders"
+    __ui_order__ = 15
+
+    bilibili: bool = Field(
+        True, description="哔哩哔哩（视频、专栏、动态）", json_schema_extra={"label": "哔哩哔哩", "order": 1}
+    )
+    github: bool = Field(
+        True,
+        description="GitHub（仓库、PR、Issue、Release）",
+        json_schema_extra={"label": "GitHub", "order": 2},
+    )
+    xiaohongshu: bool = Field(
+        True, description="小红书图文与笔记", json_schema_extra={"label": "小红书", "order": 3}
+    )
+    wechat: bool = Field(
+        True, description="微信公众号文章与贴图", json_schema_extra={"label": "微信公众号", "order": 4}
+    )
+    x_twitter: bool = Field(
+        True, description="X（Twitter）推文与图片", json_schema_extra={"label": "X / 推特", "order": 5}
+    )
+    weibo: bool = Field(
+        True, description="微博正文、转发与头条文章", json_schema_extra={"label": "微博", "order": 6}
+    )
+    coolapk: bool = Field(
+        True, description="酷安动态与评测长文", json_schema_extra={"label": "酷安", "order": 7}
+    )
+    xiaoheihe: bool = Field(
+        True, description="小黑盒社区帖子", json_schema_extra={"label": "小黑盒", "order": 8}
+    )
+    douyin: bool = Field(
+        True, description="抖音图文与短视频", json_schema_extra={"label": "抖音", "order": 9}
+    )
+    zhihu: bool = Field(
+        True, description="知乎回答、专栏与想法", json_schema_extra={"label": "知乎", "order": 10}
+    )
+    nga: bool = Field(
+        True, description="NGA 玩家社区帖子", json_schema_extra={"label": "NGA 玩家社区", "order": 11}
+    )
+    tieba: bool = Field(
+        True, description="百度贴吧帖子", json_schema_extra={"label": "百度贴吧", "order": 12}
+    )
+    douban: bool = Field(
+        True, description="豆瓣帖子与书影音条目", json_schema_extra={"label": "豆瓣", "order": 13}
+    )
+
+
 class PluginInfo(PluginConfigBase):
     config_version: str = Field(
         default="0.1.0",
@@ -677,6 +724,7 @@ class Config(PluginConfigBase):
         },
     )
     bot: BotOptions = Field(default_factory=BotOptions)
+    platforms: PlatformToggles = Field(default_factory=PlatformToggles)
     sources: Sources = Field(default_factory=Sources)
     kinds: ContentKinds = Field(default_factory=ContentKinds)
     model: ModelOptions = Field(default_factory=ModelOptions)
@@ -711,8 +759,19 @@ class Config(PluginConfigBase):
             prepared["sources"] = sources_copy
         return prepared
 
+    @model_validator(mode="after")
+    def sync_platform_toggles(self):
+        all_names = list(PlatformToggles.model_fields)
+        if "enabled_platforms" in self.sources.model_fields_set and not self.platforms.model_fields_set:
+            active = set(self.sources.enabled_platforms)
+            for name in all_names:
+                setattr(self.platforms, name, name in active)
+        else:
+            self.sources.enabled_platforms = [name for name in all_names if getattr(self.platforms, name)]
+        return self
 
-_BASIC_FIELDS = ["enabled", "show_advanced", "bot"]
+
+_BASIC_FIELDS = ["enabled", "show_advanced", "bot", "platforms"]
 for _name, _field in Config.model_fields.items():
     if _name not in _BASIC_FIELDS and _name != "plugin":
         _field.json_schema_extra = {
