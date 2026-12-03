@@ -748,3 +748,51 @@ def test_share_message_ignores_urls_inside_reply_quote():
     assert new_matched is True
     assert "BV1old" not in with_new_link
     assert "https://github.com/a/b" in with_new_link
+
+
+def test_markdown_and_article_table_rendering():
+    from bs4 import BeautifulSoup
+    from deep_extract.extractors.base import blocks_for
+    from deep_extract.renderer.templates import render_markdown
+
+    md = (
+        "#### 四级标题\n\n"
+        "| 功能 | 状态 | 备注 |\n"
+        "| :--- | :---: | ---: |\n"
+        "| 表格 | **支持** | *对齐* |\n"
+        "| 删去 | ~~旧版~~ | `v2` |\n\n"
+        "1. 第一步\n"
+        "2. 第二步\n\n"
+        "- [x] 已完成\n"
+        "- [ ] 待办\n\n"
+        "> 第一行引用\n"
+        "> 第二行引用\n\n"
+        "---\n\n"
+        "按 <kbd>Enter</kbd> 继续 ![截图](https://img.example/a.png)\n"
+    )
+    rendered = render_markdown(md)
+    assert "<h5>四级标题</h5>" in rendered
+    assert "<table class='md-table'>" in rendered
+    assert "text-align:center" in rendered and "text-align:right" in rendered
+    assert "<strong>支持</strong>" in rendered and "<em>对齐</em>" in rendered
+    assert "<del>旧版</del>" in rendered
+    assert "<ol><li>第一步</li><li>第二步</li></ol>" in rendered
+    assert "md-chk checked" in rendered
+    assert "<blockquote>第一行引用<br>第二行引用</blockquote>" in rendered
+    assert "<hr class='md-hr'>" in rendered
+    assert "<kbd>Enter</kbd>" in rendered
+    assert "[图片: 截图]" in rendered and "![" not in rendered
+
+    html_article = (
+        "<div><h2>章节</h2><blockquote>名言</blockquote>"
+        "<table><tr><th>列A</th><th>列B</th></tr><tr><td>值1</td><td>值2</td></tr></table>"
+        "<p>普通段落</p></div>"
+    )
+    soup = BeautifulSoup(html_article, "html.parser")
+    extracted, _ = blocks_for(soup.div, "https://example.com")
+    kinds = [b.kind for b in extracted]
+    assert kinds == ["markdown", "markdown", "markdown", "text"]
+    assert "## 章节" in extracted[0].text
+    assert "> 名言" in extracted[1].text
+    assert "| 列A | 列B |" in extracted[2].text
+    assert extracted[3].text == "普通段落"

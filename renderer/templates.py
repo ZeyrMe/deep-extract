@@ -263,8 +263,23 @@ def _inline_md(escaped_text: str) -> str:
         return f"\x00C{len(placeholders) - 1}\x00"
 
     text = re.sub(r"`([^`\n]+)`", stash_code, escaped_text)
-    text = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(
+        r"!\[([^\]]*)\]\((https?://[^)\s]+)\)",
+        lambda m: (
+            f"<span class='md-img-tag'>[图片: {m.group(1)}]</span>"
+            if m.group(1).strip()
+            else "<span class='md-img-tag'>[图片]</span>"
+        ),
+        text,
+    )
     text = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r"<span class='md-link'>\1</span>", text)
+    text = re.sub(r"~~([^~\n]+)~~", r"<del>\1</del>", text)
+    text = re.sub(r"\*\*([^*\n]+)\*\*", r"<strong>\1</strong>", text)
+    text = re.sub(r"__([^_\n]+)__", r"<strong>\1</strong>", text)
+    text = re.sub(r"(?<!\*)\*([^*\n]+)\*(?!\*)", r"<em>\1</em>", text)
+    text = re.sub(r"(?<!\w)_([^_\n]+)_(?!\w)", r"<em>\1</em>", text)
+    text = re.sub(r"&lt;br\s*/?&gt;", "<br>", text, flags=re.I)
+    text = re.sub(r"&lt;kbd&gt;(.*?)&lt;/kbd&gt;", r"<kbd>\1</kbd>", text, flags=re.I)
     for idx, code_html in enumerate(placeholders):
         text = text.replace(f"\x00C{idx}\x00", code_html)
     return text
@@ -273,7 +288,7 @@ def _inline_md(escaped_text: str) -> str:
 def render_markdown(text: str) -> str:
     escaped = escape(text or "")
     out: list[str] = []
-    parts = re.split(r"```[A-Za-z0-9_+-]*\n([\s\S]*?)```", escaped)
+    parts = re.split(r"(?:```|~~~)[A-Za-z0-9_+-]*\r?\n([\s\S]*?)(?:```|~~~)", escaped)
     for index, segment in enumerate(parts):
         if index % 2 == 1:
             out.append(f"<pre class='code-block'><code>{segment.strip()}</code></pre>")
@@ -282,10 +297,40 @@ def render_markdown(text: str) -> str:
     return "".join(out)
 
 
+def _split_table_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if stripped.startswith("|"):
+        stripped = stripped[1:]
+    if stripped.endswith("|"):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in re.split(r"(?<!\\)\|", stripped)]
+
+
+def _parse_table_sep(line: str) -> list[str] | None:
+    if "|" not in line:
+        return None
+    cells = _split_table_row(line)
+    if not cells:
+        return None
+    aligns: list[str] = []
+    for cell in cells:
+        if not re.fullmatch(r":?-{2,}:?", cell):
+            return None
+        if cell.startswith(":") and cell.endswith(":"):
+            aligns.append("center")
+        elif cell.endswith(":"):
+            aligns.append("right")
+        else:
+            aligns.append("left")
+    return aligns
+
+
 def _render_md_prose(text: str) -> str:
     lines = text.splitlines()
     html_parts: list[str] = []
     list_items: list[str] = []
+    list_tag: str = ""
+    quote_lines: list[str] = []
     para_lines: list[str] = []
 
     def flush_para():
@@ -294,37 +339,120 @@ def _render_md_prose(text: str) -> str:
             para_lines.clear()
 
     def flush_list():
+        nonlocal list_tag
         if list_items:
-            html_parts.append(f"<ul>{''.join(list_items)}</ul>")
+            tag = list_tag or "ul"
+            html_parts.append(f"<{tag}>{''.join(list_items)}</{tag}>")
             list_items.clear()
+        list_tag = ""
 
-    for line in lines:
-        stripped = line.strip()
+    def flush_quote():
+        if quote_lines:
+            html_parts.append(f"<blockquote>{_inline_md('<br>'.join(quote_lines))}</blockquote>")
+            quote_lines.clear()
+
+    idx = 0
+    while idx < len(lines):
+        stripped = lines[idx].strip()
         if not stripped:
             flush_para()
             flush_list()
+            flush_quote()
+            idx += 1
             continue
-        heading = re.match(r"^(#{1,3})\s+(.+)$", stripped)
+
+        # GFM Table: header row + alignment separator row
+        if "|" in stripped and idx + 1 < len(lines):
+            aligns = _parse_table_sep(lines[idx + 1].strip())
+            if aligns:
+                flush_para()
+                flush_list()
+                flush_quote()
+                headers = _split_table_row(stripped)
+                col_count = len(aligns)
+                headers = (headers + [""] * col_count)[:col_count]
+                th_html = "".join(
+                    f"<th style='text-align:{aligns[c]}'>{_inline_md(headers[c])}</th>"
+                    for c in range(col_count)
+                )
+                body_rows: list[str] = []
+                idx += 2
+                while idx < len(lines):
+                    row_line = lines[idx].strip()
+                    if not row_line or "|" not in row_line:
+                        break
+                    cells = (_split_table_row(row_line) + [""] * col_count)[:col_count]
+                    tds = "".join(
+                        f"<td style='text-align:{aligns[c]}'>{_inline_md(cells[c])}</td>"
+                        for c in range(col_count)
+                    )
+                    body_rows.append(f"<tr>{tds}</tr>")
+                    idx += 1
+                html_parts.append(
+                    "<div class='md-table-wrap'><table class='md-table'>"
+                    f"<thead><tr>{th_html}</tr></thead>"
+                    f"<tbody>{''.join(body_rows)}</tbody>"
+                    "</table></div>"
+                )
+                continue
+
+        if re.fullmatch(r"(?:-{3,}|\*{3,}|_{3,})", stripped):
+            flush_para()
+            flush_list()
+            flush_quote()
+            html_parts.append("<hr class='md-hr'>")
+            idx += 1
+            continue
+
+        heading = re.match(r"^(#{1,6})\s+(.+)$", stripped)
         if heading:
             flush_para()
             flush_list()
-            level = min(len(heading.group(1)) + 1, 4)
+            flush_quote()
+            level = min(len(heading.group(1)) + 1, 6)
             html_parts.append(f"<h{level}>{_inline_md(heading.group(2))}</h{level}>")
+            idx += 1
             continue
-        bullet = re.match(r"^(?:[-*]|\d+\.)\s+(.+)$", stripped)
-        if bullet:
+
+        ul_match = re.match(r"^[-*+]\s+(.+)$", stripped)
+        ol_match = re.match(r"^\d+[.)]\s+(.+)$", stripped)
+        if ul_match or ol_match:
             flush_para()
-            list_items.append(f"<li>{_inline_md(bullet.group(1))}</li>")
+            flush_quote()
+            desired_tag = "ol" if ol_match else "ul"
+            if list_tag and list_tag != desired_tag:
+                flush_list()
+            list_tag = desired_tag
+            item_text = (ol_match or ul_match).group(1)
+            task_match = re.match(r"^\[([ xX])\]\s+(.+)$", item_text)
+            if task_match:
+                checked = task_match.group(1).lower() == "x"
+                chk_cls = "md-chk checked" if checked else "md-chk"
+                chk_mark = "✓" if checked else ""
+                list_items.append(
+                    f"<li class='md-task'><span class='{chk_cls}'>{chk_mark}</span>"
+                    f"<span>{_inline_md(task_match.group(2))}</span></li>"
+                )
+            else:
+                list_items.append(f"<li>{_inline_md(item_text)}</li>")
+            idx += 1
             continue
-        if stripped.startswith("&gt; "):
+
+        if stripped.startswith("&gt;"):
             flush_para()
             flush_list()
-            html_parts.append(f"<blockquote>{_inline_md(stripped[5:])}</blockquote>")
+            quote_lines.append(stripped[4:].lstrip())
+            idx += 1
             continue
+
         flush_list()
+        flush_quote()
         para_lines.append(stripped)
+        idx += 1
+
     flush_para()
     flush_list()
+    flush_quote()
     return "".join(html_parts)
 
 
@@ -1089,12 +1217,25 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".lang-dot{width:9px;height:9px;border-radius:50%;display:inline-block}"
         ".gh-topic{padding:2px 9px;border-radius:999px;background:var(--soft);color:var(--accent);font-size:11.5px;font-weight:600}"
         ".gh-body{padding:14px 18px 18px}"
-        ".md-prose h2,.md-prose h3,.md-prose h4{margin:12px 0 6px;color:var(--text);line-height:1.35}"
-        ".md-prose h2{font-size:16.5px;padding-bottom:4px;border-bottom:1px solid var(--hairline)}.md-prose h3{font-size:15px}.md-prose h4{font-size:14px}"
+        ".md-prose h2,.md-prose h3,.md-prose h4,.md-prose h5,.md-prose h6{margin:12px 0 6px;color:var(--text);line-height:1.35}"
+        ".md-prose h2{font-size:16.5px;padding-bottom:4px;border-bottom:1px solid var(--hairline)}.md-prose h3{font-size:15px}.md-prose h4,.md-prose h5,.md-prose h6{font-size:14px}"
         ".md-prose p{margin:0 0 10px;font-size:14px;line-height:1.72;color:var(--text)}"
-        ".md-prose ul{margin:6px 0 10px;padding-left:20px}.md-prose li{margin:4px 0;font-size:14px;line-height:1.65}"
+        ".md-prose ul,.md-prose ol{margin:6px 0 10px;padding-left:20px}.md-prose li{margin:4px 0;font-size:14px;line-height:1.65}"
         ".md-prose blockquote{margin:8px 0;padding:4px 12px;border-left:3px solid var(--hairline);border-radius:0;color:var(--muted)}"
         ".md-prose code{padding:1px 5px;border-radius:4px;background:var(--band);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}"
+        ".md-prose del{color:var(--subtle);text-decoration:line-through}"
+        ".md-prose kbd{padding:1px 5px;border-radius:4px;border:1px solid var(--hairline);background:var(--band);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}"
+        ".md-hr{border:none;border-top:1px solid var(--hairline);margin:14px 0}"
+        ".md-img-tag{display:inline-block;padding:1px 6px;border-radius:4px;background:var(--band);color:var(--muted);font-size:12px}"
+        ".md-task{list-style:none;margin-left:-18px;display:flex;align-items:flex-start;gap:7px}"
+        ".md-chk{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-top:4px;border-radius:3px;border:1.5px solid var(--subtle);font-size:10px;font-weight:700;line-height:1;flex-shrink:0}"
+        ".md-chk.checked{background:var(--accent);border-color:var(--accent);color:#fff}"
+        ".md-table-wrap{margin:10px 0;border:1px solid var(--hairline);border-radius:8px;overflow:hidden}"
+        ".md-table{width:100%;border-collapse:collapse;font-size:12.5px;line-height:1.5}"
+        ".md-table th,.md-table td{padding:7px 9px;border-bottom:1px solid var(--hairline);border-right:1px solid var(--hairline);word-break:break-word;vertical-align:top}"
+        ".md-table th:last-child,.md-table td:last-child{border-right:none}"
+        ".md-table tr:last-child td{border-bottom:none}"
+        ".md-table th{background:var(--band);font-weight:700;color:var(--text)}"
         ".code-block{margin:10px 0;padding:11px 13px;border-radius:8px;background:var(--band);border:1px solid var(--hairline);overflow:hidden}"
         ".code-block code{background:transparent;padding:0;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word}"
         ".md-link{color:var(--accent)}"

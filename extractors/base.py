@@ -39,6 +39,33 @@ def _normalize_url(raw: str, base_url: str) -> str:
     return value if value.startswith(("http://", "https://")) else ""
 
 
+def _table_to_markdown(table_node) -> str:
+    rows: list[list[str]] = []
+    for tr in table_node.find_all("tr"):
+        cells = [
+            re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).replace("|", "\\|")
+            for cell in tr.find_all(["th", "td"], recursive=False)
+        ]
+        if not cells:
+            cells = [
+                re.sub(r"\s+", " ", cell.get_text(" ", strip=True)).replace("|", "\\|")
+                for cell in tr.find_all(["th", "td"])
+            ]
+        if any(cells):
+            rows.append(cells)
+    if not rows:
+        return ""
+    col_count = max(len(r) for r in rows)
+    padded = [(r + [""] * col_count)[:col_count] for r in rows]
+    lines = [
+        "| " + " | ".join(padded[0]) + " |",
+        "| " + " | ".join(["---"] * col_count) + " |",
+    ]
+    for r in padded[1:]:
+        lines.append("| " + " | ".join(r) + " |")
+    return "\n".join(lines)
+
+
 def blocks_for(element, base_url: str):
     blocks = []
     media = []
@@ -49,11 +76,11 @@ def blocks_for(element, base_url: str):
             unwanted.decompose()
     pending = []
 
-    def flush():
+    def flush(kind: str = "text"):
         text = re.sub(r"[^\S\n]+", " ", "".join(pending)).strip()
         pending.clear()
         if text:
-            blocks.append(ContentBlock("text", text))
+            blocks.append(ContentBlock(kind, text))
 
     def visit(node):
         if not isinstance(node, Tag):
@@ -71,9 +98,61 @@ def blocks_for(element, base_url: str):
             return
         if node.name == "br":
             pending.append("\n")
+            return
+        if node.name == "hr":
+            flush()
+            blocks.append(ContentBlock("markdown", "---"))
+            return
+        if node.name == "table":
+            flush()
+            md_table = _table_to_markdown(node)
+            if md_table:
+                blocks.append(ContentBlock("markdown", md_table))
+            return
+        if node.name == "pre":
+            flush()
+            code_txt = node.get_text("\n", strip=False).strip("\n")
+            if code_txt.strip():
+                blocks.append(ContentBlock("markdown", f"```\n{code_txt}\n```"))
+            return
+        if node.name in {"h1", "h2", "h3", "h4", "h5", "h6"} and not node.find("img"):
+            flush()
+            level = int(node.name[1])
+            heading_txt = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
+            if heading_txt:
+                blocks.append(ContentBlock("markdown", f"{'#' * level} {heading_txt}"))
+            return
+        if node.name == "blockquote" and not node.find("img"):
+            flush()
+            quote_lines = [
+                re.sub(r"\s+", " ", line).strip()
+                for line in node.get_text("\n", strip=True).splitlines()
+                if line.strip()
+            ]
+            if quote_lines:
+                blocks.append(ContentBlock("markdown", "\n".join(f"> {line}" for line in quote_lines)))
+            return
+        if node.name in {"ul", "ol"} and not node.find("img") and not node.find("table"):
+            flush()
+            ordered = node.name == "ol"
+            items = []
+            for idx, li in enumerate(node.find_all("li", recursive=False), 1):
+                item_txt = re.sub(r"\s+", " ", li.get_text(" ", strip=True)).strip()
+                if item_txt:
+                    prefix = f"{idx}." if ordered else "-"
+                    items.append(f"{prefix} {item_txt}")
+            if items:
+                blocks.append(ContentBlock("markdown", "\n".join(items)))
+            return
+        if node.name == "figcaption" and not node.find("img"):
+            flush()
+            cap = re.sub(r"\s+", " ", node.get_text(" ", strip=True)).strip()
+            if cap:
+                blocks.append(ContentBlock("markdown", f"*{cap}*"))
+            return
         for child in node.children:
             visit(child)
-        if node.name in {"p", "li", "div", "h1", "h2", "h3", "h4", "pre", "blockquote"}:
+        if node.name in {"p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote"}:
             flush()
 
     visit(element)
