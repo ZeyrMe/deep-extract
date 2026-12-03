@@ -72,8 +72,34 @@ def sent(receipt):
     return receipt is True or isinstance(receipt, dict) and receipt.get("sent") is True
 
 
+_REPLY_QUOTE_START_RE = re.compile(r"\[回复了[^\]\n]*?的消息:\s*")
+
+
+def strip_reply_quotes(text: str) -> str:
+    """Remove MaiBot's `[回复了xxx的消息: ...]` quoted blocks so replied-to URLs are not re-parsed."""
+    value = str(text or "")
+    out: list[str] = []
+    pos = 0
+    while pos < len(value):
+        match = _REPLY_QUOTE_START_RE.search(value, pos)
+        if not match:
+            out.append(value[pos:])
+            break
+        out.append(value[pos : match.start()])
+        depth = 1
+        idx = match.end()
+        while idx < len(value) and depth > 0:
+            if value[idx] == "[":
+                depth += 1
+            elif value[idx] == "]":
+                depth -= 1
+            idx += 1
+        pos = idx
+    return "".join(out).strip()
+
+
 def share_message(message, *, max_context_chars: int = 0):
-    text = str(message.get("processed_plain_text") or "")[:24000]
+    text = strip_reply_quotes(str(message.get("processed_plain_text") or "")[:24000])
     card_urls = []
     info = message.get("message_info") or {}
     additional = info.get("additional_config") or {}

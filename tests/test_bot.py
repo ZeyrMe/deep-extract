@@ -725,3 +725,26 @@ async def test_v2_extractors_avatars_and_archetype_routing():
     assert "zhihu" not in cfg_toggled.sources.enabled_platforms
     assert "tieba" not in cfg_toggled.sources.enabled_platforms
     assert "bilibili" in cfg_toggled.sources.enabled_platforms
+
+
+def test_share_message_ignores_urls_inside_reply_quote():
+    from deep_extract.bot import share_message
+
+    quoted_only, matched = share_message(
+        {
+            "processed_plain_text": "[回复了张三的消息: [图片] https://www.bilibili.com/video/BV1xx411c7mD] 哈哈确实"
+        },
+        max_context_chars=100,
+    )
+    assert "bilibili.com" not in quoted_only
+    assert quoted_only == "哈哈确实"
+
+    with_new_link, new_matched = share_message(
+        {
+            "processed_plain_text": "[回复了张三的消息: https://www.bilibili.com/video/BV1old] 看这个 https://github.com/a/b"
+        },
+        max_context_chars=100,
+    )
+    assert new_matched is True
+    assert "BV1old" not in with_new_link
+    assert "https://github.com/a/b" in with_new_link
