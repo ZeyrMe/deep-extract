@@ -650,7 +650,7 @@ class PlatformToggles(PluginConfigBase):
     github: bool = Field(
         True,
         description="GitHub（仓库、PR、Issue、Release）",
-        json_schema_extra={"label": "GitHub", "order": 2},
+        json_schema_extra={"label": "GitHub平台", "order": 2},
     )
     xiaohongshu: bool = Field(
         True, description="小红书图文与笔记", json_schema_extra={"label": "小红书", "order": 3}
