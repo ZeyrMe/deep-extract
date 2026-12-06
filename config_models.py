@@ -127,10 +127,10 @@ class Limits(PluginConfigBase):
         180,
         ge=0,
         le=3600,
-        description="同一个群里发过相同链接后，多久内不再重复发卡片。",
+        description="同一个群里成功发送相同内容后，多久内不再重复发卡片。",
         json_schema_extra={
-            "label": "同链接去重时间",
-            "hint": "单位：秒（默认 180 秒 = 3 分钟）。同内容的不同短链也会自动识别去重。",
+            "label": "同内容去重时间",
+            "hint": "单位：秒（默认 180 秒 = 3 分钟）。官网、镜像与已解析短链按内容键去重；失败可重试。",
         },
     )
     cooldown_seconds: float = Field(

@@ -182,6 +182,12 @@ def article(
     ):
         raise SourceError("verification_required")
     soup = soup_for(response.body)
+    if (
+        not soup.get_text(" ", strip=True)
+        and soup.find("script")
+        and not soup.select_one("article, main, #js_content, img, meta[property='og:title']")
+    ):
+        raise SourceError("javascript_required")
 
     def meta(*names):
         for name in names:

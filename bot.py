@@ -12,7 +12,7 @@ from maibot_sdk.types import HookOrder
 
 from .detection import ID_RE, URL_RE
 from .ecosystem import ChatIdentity
-from .network import SourceError, public_url
+from .network import SourceError, failure_code, public_url
 from .processors.language import language
 from .processors.summarizer import summarize, transform
 from .renderer.paginator import CardBlock
@@ -191,7 +191,8 @@ class BotMixin:
                 output = False
         if not output and not self.config.insights_enabled:
             return CONTINUE
-        targets = [target for target in targets if not self.router.seen(chat.stream_id, target.doc_id)]
+        scope = chat.stream_id if output else f"insights:{chat.stream_id}"
+        targets = [target for target in targets if not self.router.seen(scope, target.doc_id)]
         if not targets or len(self.jobs) >= capacity or self.router.cooling(chat.stream_id):
             return CONTINUE
         task = asyncio.create_task(self.process_share(targets, chat, output, message.get("timestamp")))
@@ -204,28 +205,61 @@ class BotMixin:
         allowed_bot = set(self.config.bot.enabled_platforms)
         canonical = set()
         skipped = 0
+        succeeded = False
+        failed = False
+        stamp = self.router.session_stamp(chat.stream_id)
         for target in targets:
             send_card = output and (not allowed_bot or target.platform in allowed_bot)
+            scope = chat.stream_id if send_card else f"insights:{chat.stream_id}"
+            claimed = None
+            stage = "resolve"
             try:
                 resolved = await self.service.resolve(target)
-                if resolved.doc_id in canonical or self.router.duplicate(chat.stream_id, resolved.doc_id):
-                    if send_card:
+                state = "sent" if resolved.doc_id in canonical else self.router.claim(scope, resolved.doc_id)
+                if state != "claimed":
+                    if send_card and state == "sent":
                         skipped += 1
                     continue
+                claimed = resolved.doc_id
                 canonical.add(resolved.doc_id)
+                stage = "extract"
                 doc = await self.service.get(resolved, resolved=True)
+                stage = "ingest"
                 await self.ingest_shared(doc, chat, timestamp)
                 if send_card and (not allowed_bot or doc.platform in allowed_bot):
-                    await self.send_doc(doc, chat.stream_id)
+                    stage = "send"
+                    if not await self.send_doc(doc, chat.stream_id):
+                        raise SourceError("delivery_failed")
+                    succeeded = True
+                self.router.record_sent(scope, resolved.doc_id)
+            except asyncio.CancelledError:
+                self.router.release_session(chat.stream_id, stamp)
+                raise
             except Exception as exc:
-                if not isinstance(exc, (SourceError, OSError, TimeoutError)):
-                    self.ctx.logger.warning("静默深读任务失败 (%s)", type(exc).__name__)
+                failed = True
+                self.ctx.logger.warning(
+                    "静默深读失败 platform=%s key=%s stage=%s reason=%s",
+                    target.platform,
+                    target.doc_id,
+                    stage,
+                    failure_code(exc),
+                )
                 if send_card:
+                    explanation = (
+                        "内容已读取，但发送未成功，可重新分享链接重试："
+                        if stage == "send"
+                        else "没能打开这条链接的内容，先附上原链接："
+                    )
                     await self.try_send(
                         self.ctx.send.text,
-                        f"没能打开这条链接的内容，先附上原链接：\n{public_url(target.url)}",
+                        f"{explanation}\n{public_url(target.url)}",
                         chat.stream_id,
                     )
+            finally:
+                if claimed is not None:
+                    self.router.release(scope, claimed)
+        if failed and not succeeded:
+            self.router.release_session(chat.stream_id, stamp)
         expected = sum(1 for t in targets if not allowed_bot or t.platform in allowed_bot)
         if output and expected and skipped == expected:
             await self.try_send(
@@ -256,7 +290,7 @@ class BotMixin:
             )
         return text, translation, long
 
-    async def send_doc(self, doc, stream_id):
+    async def send_doc(self, doc, stream_id) -> bool:
         bot = self.config.bot
         video_ai = (
             doc.metadata.get("video_ai_summary")
@@ -423,19 +457,31 @@ class BotMixin:
         )
         assets = [*originals, *raw_images]
         caption = "\n".join(filter(None, [doc.title, doc.author, text[:900], public_url(doc.url)]))
+        delivered = False
         if not primary:
             segments = [{"type": "text", "content": caption}]
             if cover:
                 segments.append({"type": "image", "content": encoded(pictures[cover][0])})
-            if not await self.try_send(self.ctx.send.hybrid, segments, stream_id):
-                await self.try_send(self.ctx.send.text, caption, stream_id)
+            delivered = await self.try_send(self.ctx.send.hybrid, segments, stream_id)
+            if not delivered:
+                delivered = await self.try_send(self.ctx.send.text, caption, stream_id)
+            if not delivered:
+                return False
         elif bot.layout != "all_forward":
             direct = primary if bot.layout == "all_direct" else primary[:1]
             for index, page in enumerate(direct):
                 if not await self.try_send(self.ctx.send.image, encoded(page), stream_id):
                     if index == 0:
-                        await self.try_send(self.ctx.send.text, caption, stream_id)
-                    return
+                        delivered = await self.try_send(self.ctx.send.text, caption, stream_id)
+                        if delivered and hasattr(self, "router"):
+                            self.router.record_sent(stream_id, doc.doc_id)
+                    return delivered
+                delivered = True
+                if hasattr(self, "router"):
+                    self.router.record_sent(stream_id, doc.doc_id)
+        if delivered and hasattr(self, "router"):
+            # Commit the primary receipt before optional attachments or videos can fail.
+            self.router.record_sent(stream_id, doc.doc_id)
         if bot.layout == "all_direct":
             for raw in assets:
                 await self.try_send(self.ctx.send.image, encoded(raw), stream_id)
@@ -448,13 +494,19 @@ class BotMixin:
             if nodes:
                 if bot.layout == "all_forward":
                     nodes[0]["segments"].append({"type": "text", "content": public_url(doc.url)})
-                if (
-                    not await self.try_send(self.ctx.send.forward, nodes, stream_id)
-                    and bot.layout == "all_forward"
-                    and primary
-                ):
-                    await self.try_send(self.ctx.send.image, encoded(primary[0]), stream_id)
-        await self.send_video(doc, stream_id, cover, pictures)
+                forwarded_ok = await self.try_send(self.ctx.send.forward, nodes, stream_id)
+                if bot.layout == "all_forward" and primary:
+                    delivered = forwarded_ok or await self.try_send(
+                        self.ctx.send.image, encoded(primary[0]), stream_id
+                    )
+        if delivered and hasattr(self, "router"):
+            self.router.record_sent(stream_id, doc.doc_id)
+        if delivered:
+            try:
+                await self.send_video(doc, stream_id, cover, pictures)
+            except Exception:
+                pass
+        return delivered
 
     async def send_video(self, doc, stream_id, cover, pictures):
         bot = self.config.bot

@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
+from .network import public_url
+
 URL_RE = re.compile(r"https?://[^\s<>\[\]）)】。，！？；、]+", re.I)
 ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:(?i:BV)[0-9A-Za-z]{10}|(?i:av|cv)[0-9]{2,19})(?![A-Za-z0-9_])")
 BV_ALPHABET = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
@@ -52,12 +54,18 @@ class LinkTarget:
 
 
 _MIRROR_HOST_MAP = {
+    "twitter.com": "x.com",
+    "mobile.twitter.com": "x.com",
+    "fixupx.com": "x.com",
+    "fixvx.com": "x.com",
     "vxbilibili.com": "www.bilibili.com",
     "fxtwitter.com": "x.com",
     "vxtwitter.com": "x.com",
     "coolapk1s.com": "www.coolapk.com",
     "fxzhihu.com": "www.zhihu.com",
     "zhuanlan.fxzhihu.com": "zhuanlan.zhihu.com",
+    "m.bilibili.com": "www.bilibili.com",
+    "m.douban.com": "www.douban.com",
 }
 
 
@@ -83,13 +91,14 @@ def _clean_url(raw: str) -> str:
     ):
         return ""
     canonical_host = _canonicalize_mirror_host(host)
+    path = parts.path.rstrip("/") or "/"
+    if canonical_host.removeprefix("www.") == "x.com":
+        path = re.sub(r"^/i/web/status/", "/i/status/", path)
     query = parse_qsl(parts.query, keep_blank_values=True)
     kept = [
         (key, val) for key, val in query if key.lower() not in {"spm", "from", "share_source", "share_medium"}
     ]
-    return urlunsplit(
-        (parts.scheme, canonical_host, parts.path.rstrip("/") or "/", urlencode(kept), parts.fragment)
-    )
+    return urlunsplit((parts.scheme, canonical_host, path, urlencode(kept), parts.fragment))
 
 
 def domain(host: str, suffix: str) -> bool:
@@ -113,7 +122,7 @@ def video_aid(token: str) -> int | None:
 
 
 def identify_platform(url: str) -> str:
-    host = (urlsplit(url).hostname or "").lower().removeprefix("www.")
+    host = _canonicalize_mirror_host(urlsplit(url).hostname or "").removeprefix("www.")
     if host in {
         "bilibili.com",
         "m.bilibili.com",
@@ -148,6 +157,105 @@ def identify_platform(url: str) -> str:
     if domain(host, "douban.com"):
         return "douban"
     return "generic"
+
+
+def _number(value: str) -> str:
+    return value.lstrip("0") or "0"
+
+
+def content_identity(platform: str, url: str, floor: str = "") -> str:
+    """Identify the resource, independently of its transport URL and access credentials."""
+    parts = urlsplit(url)
+    path = parts.path.rstrip("/")
+    query = dict(parse_qsl(parts.query))
+    identity = ""
+    if platform == "bilibili":
+        if match := re.fullmatch(r"/video/([^/]+)", path):
+            if aid := video_aid(match[1]):
+                part = query.get("p", "1")
+                part = (_number(part) or "1") if part.isascii() and part.isdigit() else "1"
+                if part == "0":
+                    part = "1"
+                identity = f"video:{aid}:p{part}"
+        elif match := re.fullmatch(r"/read/cv([0-9]+)", path):
+            identity = f"article:{_number(match[1])}"
+        elif path == "/read/mobile" and query.get("id", "").isascii() and query.get("id", "").isdigit():
+            identity = f"article:{_number(query['id'])}"
+        elif match := re.fullmatch(r"/(?:opus/)?([0-9]+)", path):
+            identity = f"dynamic:{_number(match[1])}"
+        elif match := re.fullmatch(r"/bangumi/play/(ep|ss)([0-9]+)", path):
+            identity = f"bangumi:{match[1]}:{_number(match[2])}"
+    elif platform == "github":
+        segments = path.strip("/").split("/")
+        if len(segments) >= 2:
+            repo = "/".join(segments[:2]).lower()
+            route = segments[2:]
+            if route == ["pull"]:
+                route = ["pulls"]
+            identity = "repo:" + repo + ("/" + "/".join(route) if route else "")
+    elif platform == "x_twitter":
+        if match := re.search(r"/status/([0-9]+)(?:/|$)", path):
+            identity = f"status:{_number(match[1])}"
+    elif platform == "weibo":
+        if article_id := weibo_article_id(url):
+            identity = f"article:{article_id}"
+        elif mid := weibo_mid(url):
+            identity = f"status:{mid}"
+    elif platform == "wechat":
+        if match := re.fullmatch(r"/s/([^/]+)", path):
+            identity = f"article:{match[1]}"
+        elif (
+            path == "/s"
+            and query.get("__biz")
+            and query.get("mid", "").isascii()
+            and query.get("mid", "").isdigit()
+            and query.get("idx", "1").isascii()
+            and query.get("idx", "1").isdigit()
+        ):
+            identity = f"article:{query['__biz']}:{_number(query['mid'])}:{_number(query.get('idx') or '1')}"
+    elif platform == "coolapk":
+        if match := re.fullmatch(r"/feed/([0-9]+)", path):
+            identity = f"feed:{_number(match[1])}"
+    elif platform == "xiaoheihe":
+        if link_id := query.get("link_id"):
+            if link_id.isascii() and link_id.isdigit():
+                identity = f"post:{_number(link_id)}"
+        elif match := re.search(r"/link/([0-9]+)$", path):
+            identity = f"post:{_number(match[1])}"
+    elif platform == "xiaohongshu":
+        if match := re.fullmatch(r"/(?:explore|discovery/item)/([^/]+)", path):
+            identity = f"note:{match[1]}"
+        elif match := re.fullmatch(r"/user/profile/([^/]+)", path):
+            identity = f"profile:{match[1]}"
+    elif platform == "douyin":
+        if match := re.fullmatch(r"/(?:video|note|share/video|share/note)/([0-9]+)", path):
+            identity = f"item:{_number(match[1])}"
+        elif query.get("modal_id", "").isascii() and query.get("modal_id", "").isdigit():
+            identity = f"item:{_number(query['modal_id'])}"
+    elif platform == "zhihu":
+        if match := re.search(r"/answer/([0-9]+)$", path):
+            identity = f"answer:{_number(match[1])}"
+        elif match := re.fullmatch(r"/(question|p|pin)/([0-9]+)", path):
+            identity = f"{match[1]}:{_number(match[2])}"
+    elif platform == "nga":
+        if query.get("tid", "").isascii() and query.get("tid", "").isdigit():
+            identity = f"thread:{_number(query['tid'])}"
+        elif query.get("pid", "").isascii() and query.get("pid", "").isdigit():
+            identity = f"post:{_number(query['pid'])}"
+    elif platform == "tieba":
+        if match := re.fullmatch(r"/p/([0-9]+)", path):
+            identity = f"thread:{_number(match[1])}"
+    elif platform == "douban":
+        if match := re.fullmatch(r"/(group/topic|subject|review|note)/([0-9]+)", path):
+            kind = (parts.hostname or "").split(".")[0] if match[1] == "subject" else "douban"
+            identity = f"{kind}:{match[1]}:{_number(match[2])}"
+    if not identity:
+        # Unresolved short links retain their full non-secret locator until resolution.
+        public = urlsplit(public_url(url))
+        ignored = {"spm", "from", "share_source", "share_medium", "source", "scene", "feature"}
+        query_items = sorted((k, v) for k, v in parse_qsl(public.query) if k.lower() not in ignored)
+        identity = urlunsplit(("https", public.netloc, public.path, urlencode(query_items), ""))
+    return f"{platform}:{identity}" + (f"#{floor}" if floor else "")
 
 
 def detect_links(
@@ -192,28 +300,15 @@ def detect_links(
             comment = query.get("comment_id") or query.get("pid")
             if comment and comment.isascii() and comment.isdigit():
                 floor = ("comment-" if "comment_id" in query else "pid") + comment
-        identity = canonical
-        if platform == "bilibili" and parts.path.startswith("/video/"):
-            aid = video_aid(parts.path.split("/")[2])
-            if aid:
-                p_val = parse_qs(parts.query).get("p", [""])[0]
-                part_suffix = (
-                    f":p{int(p_val)}" if p_val.isascii() and p_val.isdigit() and int(p_val) > 1 else ""
-                )
-                identity = f"video:{aid}{part_suffix}"
-        elif platform == "github":
-            identity = parts.path.lower() + (f"#{floor}" if floor else "")
-        elif platform == "weibo" and (article_id := weibo_article_id(canonical)):
-            identity = f"article:{article_id}" + (f"#{floor}" if floor else "")
-        elif platform == "weibo" and (mid := weibo_mid(canonical)):
-            identity = f"status:{mid}"
-        elif platform == "x_twitter" and (status := re.search(r"/status/([0-9]+)(?:/|$)", parts.path)):
-            identity = f"status:{status[1]}"
-        elif platform == "coolapk" and parts.path.startswith("/feed/"):
-            identity = parts.path
+        if platform in {"nga", "tieba"} and not floor:
+            # A thread key identifies the opening post, even when shared from a later page.
+            query_items = [(key, val) for key, val in parse_qsl(parts.query) if key not in {"page", "pn"}]
+            canonical = urlunsplit(parts._replace(query=urlencode(query_items)))
+            value = canonical
+        identity = content_identity(platform, canonical, floor)
         if identity in seen:
             continue
         seen.add(identity)
-        digest = hashlib.sha256(f"{platform}:{identity}".encode()).hexdigest()[:24]
+        digest = "v2_" + hashlib.sha256(identity.encode()).hexdigest()[:24]
         result.append(LinkTarget(platform, value, canonical, digest, floor))
     return result

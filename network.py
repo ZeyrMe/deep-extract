@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import re
 import socket
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
@@ -14,10 +15,67 @@ BROWSER_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 API_USER_AGENT = "Mozilla/5.0 (compatible; MaiBot Deep Extract)"
+MOBILE_USER_AGENT = (
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+    "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+)
 
 
 class SourceError(RuntimeError):
-    pass
+    def __init__(self, code, *, attempts=()):
+        super().__init__(code)
+        self.attempts = tuple(attempts)
+
+
+def failure_code(exc: Exception) -> str:
+    """Diagnostic codes never contain upstream response bodies, URLs or credentials."""
+    if isinstance(exc, RuntimeError) and str(exc) == "source_circuit_open":
+        return "source_circuit_open"
+    if isinstance(exc, SourceError):
+        code = str(exc)
+        known = {
+            "address_denied",
+            "url_denied",
+            "redirect_denied",
+            "redirect_downgrade",
+            "redirect_limit",
+            "response_too_large",
+            "invalid_json",
+            "invalid_sidecar_response",
+            "invalid_image",
+            "invalid_bilibili_id",
+            "image_dimensions",
+            "video_duration_limit",
+            "bilibili_rejected",
+            "bilibili_signing_unavailable",
+            "external_not_configured",
+            "plugin_disabled",
+            "platform_disabled",
+            "unsupported_link",
+            "repository_not_public",
+            "floor_unavailable",
+            "shortlink_unresolved",
+            "content_unavailable",
+            "content_removed",
+            "verification_required",
+            "login_required",
+            "javascript_required",
+            "delivery_failed",
+            "source_unavailable",
+            "unsupported_bilibili_mirror_path",
+            "unsupported_coolapk_path",
+            "unsupported_douyin_path",
+            "unsupported_github_path",
+            "unsupported_x_path",
+        }
+        if code in known or re.fullmatch(r"upstream_(?:[1-5][0-9]{2}|network|timeout)", code):
+            return code
+        return "source_error"
+    if isinstance(exc, TimeoutError):
+        return "upstream_timeout"
+    if isinstance(exc, OSError):
+        return "upstream_network"
+    return "parse_error"
 
 
 @dataclass(slots=True)

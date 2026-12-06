@@ -13,7 +13,7 @@ from .cache_store import CacheStore
 from .config_models import Config
 from .ecosystem import EcosystemMixin
 from .media import MediaStore
-from .network import Network, SourceError, public_url
+from .network import Network, SourceError, failure_code, public_url
 from .processors.summarizer import outline, summarize
 from .processors.vision_grid import inspect
 from .router import RequestRouter
@@ -35,6 +35,14 @@ ERROR_LABELS = {
     "redirect_downgrade": "链接试图从 HTTPS 降级到明文 HTTP，已拦截。",
     "response_too_large": "目标页面体积超出读取上限。",
     "invalid_json": "目标接口返回的数据格式无法识别。",
+    "verification_required": "目标站点要求完成访问验证，暂时无法读取正文。",
+    "javascript_required": "目标页面需要执行脚本才能加载正文，当前提取方式无法读取。",
+    "login_required": "目标内容需要登录后访问。",
+    "content_removed": "目标内容已不可用。",
+    "upstream_timeout": "读取目标站点超时，请稍后重试。",
+    "parse_error": "目标页面的数据结构暂时无法解析。",
+    "source_error": "数据源返回异常，暂时无法读取。",
+    "delivery_failed": "内容已读取，但发送未成功，可重新分享链接重试。",
     "upstream_403": "目标站点暂时拒绝访问（403），可能触发了反爬验证或需要登录态。",
     "upstream_404": "没有找到对应的页面或内容（404），可能已被删除或私密。",
     "upstream_429": "请求太快被目标站点限流（429），请稍后再试。",
@@ -74,7 +82,13 @@ def friendly_error(code: str) -> str:
         return ERROR_LABELS[text]
     if text.startswith("upstream_"):
         return f"目标站点返回异常状态（{text.removeprefix('upstream_')}），暂时无法获取。"
-    return text or "内容暂时无法读取。"
+    if text.startswith("unsupported_"):
+        return "暂不支持这类页面的链接格式。"
+    if text.startswith("invalid_"):
+        return "目标接口返回的数据格式无法识别。"
+    if text.startswith("bilibili_"):
+        return "B站接口暂时无法读取该内容，可检查登录态或稍后重试。"
+    return "内容暂时无法读取，请查看源检查结果。"
 
 
 def envelope(data=None, error=""):
@@ -91,7 +105,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
     config_model = Config
     config_widgets = EcosystemMixin.config_widgets + [
         ConfigWidget(id="clear_cache", kind="action", label="清空深读磁盘缓存"),
-        ConfigWidget(id="check_sources", kind="action", label="一键平台源连通检查"),
+        ConfigWidget(id="check_sources", kind="action", label="检查连通与正文"),
     ]
 
     def __init__(self):
@@ -130,6 +144,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
             self.network,
             self.cache,
             kinds=self.config.kinds,
+            logger=self.ctx.logger,
         )
         self.media = MediaStore(self.network, self.cache)
         self.maintenance = asyncio.create_task(self.prune_loop())
@@ -147,6 +162,8 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        if isinstance(self.service, ExtractionService):
+            await self.service.close()
         self.service = None
 
     async def on_config_update(self, scope, config_data, version):
@@ -273,7 +290,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         return (
             f"群聊卡片：{card_state}｜代理模式：{self.config.network.proxy_mode}\n"
             f"本地缓存：{stats['files']} 项（{stats['bytes'] // 1024} KB）\n"
-            f"源连通性：{health}"
+            f"源检查（连通 / 样本正文）：{health}"
         )
 
     async def get_config_widget_state(self):
@@ -334,6 +351,13 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
             "coolapk": configured.coolapk_sources,
             "zhihu": configured.zhihu_sources,
         }
+        samples = {
+            "github": "https://github.com/Mai-with-u/MaiBot",
+            "bilibili": "https://www.bilibili.com/video/av2",
+            "x_twitter": "https://x.com/jack/status/20",
+            "coolapk": "https://www.coolapk.com/feed/75300004",
+            "zhihu": "https://www.zhihu.com/question/586886503/answer/2922442098",
+        }
         slots = asyncio.Semaphore(4)
         self.health = {}
 
@@ -346,9 +370,36 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
                 label = f"{platform_name}（{source_name}）"
                 try:
                     await self.network.fetch(platform, url, resolve_only=True)
-                    self.health[label] = "正常"
-                except (SourceError, TimeoutError, OSError):
-                    self.health[label] = "不可达"
+                    connection = "可达"
+                except (SourceError, TimeoutError, OSError) as exc:
+                    connection = friendly_error(failure_code(exc))
+                content = "未检查（无固定公开样本）"
+                targets = self.service.matches(samples[platform]) if platform in samples else []
+                if targets:
+                    operation = next(
+                        (op for source, op in self.service.operations(targets[0]) if source == name), None
+                    )
+                    if operation:
+                        try:
+                            async with asyncio.timeout(self.config.limits.timeout_seconds * 3):
+                                doc = await operation()
+                            content = (
+                                "仅部分信息"
+                                if doc.metadata.get("partial")
+                                else "提取成功"
+                                if doc.text or doc.media
+                                else "未取得正文"
+                            )
+                        except (
+                            RuntimeError,
+                            OSError,
+                            TimeoutError,
+                            TypeError,
+                            AttributeError,
+                            ValueError,
+                        ) as exc:
+                            content = friendly_error(failure_code(exc))
+                self.health[label] = f"连通：{connection}；样本正文：{content}"
 
         await asyncio.gather(
             *(

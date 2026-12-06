@@ -5,7 +5,7 @@ import re
 from datetime import UTC, datetime
 
 from ..models import MediaItem
-from ..network import SourceError
+from ..network import MOBILE_USER_AGENT, SourceError
 from .base import article, document, soup_for
 
 PROBE = "https://mp.weixin.qq.com/"
@@ -22,8 +22,27 @@ def _clean_wechat_url(raw: str) -> str:
 
 
 async def extract(target, network):
-    response = await network.fetch("wechat", target.url, allowed=lambda host: host == "mp.weixin.qq.com")
+    for mobile in (False, True):
+        try:
+            response = await network.fetch(
+                "wechat",
+                target.url,
+                allowed=lambda host: host == "mp.weixin.qq.com",
+                limit=8_000_000,
+                headers={"User-Agent": MOBILE_USER_AGENT} if mobile else None,
+            )
+            return parse_response(target, response)
+        except SourceError as exc:
+            if mobile or str(exc) not in {"verification_required", "content_unavailable", "upstream_403"}:
+                raise
+
+
+def parse_response(target, response):
+    if "/mp/wappoc_appmsgcaptcha" in response.url:
+        raise SourceError("verification_required")
     raw_html = response.body.decode("utf-8", "replace")
+    if 'id="js_content"' not in raw_html and "当前环境异常" in raw_html[:40000]:
+        raise SourceError("verification_required")
     pic_urls: list[str] = []
     pic_block = _PIC_LIST_RE.search(raw_html)
     if pic_block:

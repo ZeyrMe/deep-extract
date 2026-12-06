@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+from collections import OrderedDict
 from functools import partial
 from urllib.parse import urlsplit
 
 from .detection import detect_links, identify_platform, weibo_article_id
 from .extractors import bilibili, coolapk, external, github, web_platforms, wechat, weibo, x_twitter
 from .extractors.generic import xiaoheihe
-from .network import SourceError, public_url
+from .network import SourceError, failure_code, public_url
 
 SHORT_HOSTS = {
     "b23.tv",
@@ -96,7 +97,7 @@ def is_short(target):
 
 
 class ExtractionService:
-    def __init__(self, sources, limits, router, network, cache, kinds=None):
+    def __init__(self, sources, limits, router, network, cache, kinds=None, logger=None):
         self.sources = sources
         self.limits = limits
         self.router = router
@@ -104,7 +105,10 @@ class ExtractionService:
         self.cache = cache
         self.kinds = kinds if kinds is not None else getattr(sources, "kinds", None)
         self.slots = asyncio.Semaphore(limits.max_parallel)
-        self.locks = [asyncio.Lock() for _ in range(64)]
+        self.pending: dict[str, asyncio.Task] = {}
+        self.diagnostics: OrderedDict[str, tuple] = OrderedDict()
+        self.logger = logger
+        self.closed = False
 
     def matches(self, value):
         kinds = self.kinds
@@ -155,25 +159,52 @@ class ExtractionService:
         return matches[0]
 
     async def get(self, target, *, resolved=False):
+        if self.closed:
+            raise SourceError("plugin_disabled")
         if target.platform not in self.sources.enabled_platforms:
             raise SourceError("platform_disabled")
         async with asyncio.timeout(self.limits.timeout_seconds * 3):
+            if not resolved:
+                target = await self.resolve(target)
+            if self.closed:
+                raise SourceError("plugin_disabled")
+            task = self.pending.get(target.doc_id)
+            if task is None:
+                task = asyncio.create_task(self._get_doc(target))
+                self.pending[target.doc_id] = task
+                task.add_done_callback(partial(self._finished, target.doc_id))
+            # One cancelled caller must not cancel extraction for the other waiters.
+            return await asyncio.shield(task)
+
+    def _finished(self, doc_id, task):
+        if self.pending.get(doc_id) is task:
+            self.pending.pop(doc_id, None)
+        if not task.cancelled():
+            task.exception()
+
+    async def close(self):
+        self.closed = True
+        tasks = list(self.pending.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _get_doc(self, target):
+        async with asyncio.timeout(self.limits.timeout_seconds * 3):
             async with self.slots:
-                if not resolved:
-                    target = await self.resolve(target)
-                lock = self.locks[int(target.doc_id[:4], 16) % len(self.locks)]
-                async with lock:
-                    cached = await asyncio.to_thread(self.cache.get_doc, target.doc_id)
-                    if cached:
-                        return cached
-                    doc = await self.extract(target)
-                    doc.text = doc.text[:200_000]
-                    doc.title = doc.title[:400]
-                    doc.blocks = doc.blocks[:300]
-                    doc.media = doc.media[: self.sources.max_media_items]
-                    doc.comments = doc.comments[: self.sources.max_comments]
-                    await asyncio.to_thread(self.cache.put_doc, doc)
-                    return doc
+                cached = await asyncio.to_thread(self.cache.get_doc, target.doc_id)
+                if cached:
+                    return cached
+                doc = await self.extract(target)
+                doc.url = public_url(doc.url)
+                doc.canonical_url = public_url(doc.canonical_url)
+                doc.text = doc.text[:200_000]
+                doc.title = doc.title[:400]
+                doc.blocks = doc.blocks[:300]
+                doc.media = doc.media[: self.sources.max_media_items]
+                doc.comments = doc.comments[: self.sources.max_comments]
+                await asyncio.to_thread(self.cache.put_doc, doc)
+                return doc
 
     def operations(self, target):
         platform = target.platform
@@ -254,15 +285,45 @@ class ExtractionService:
 
     async def extract(self, target):
         partial_doc = None
+        attempts = []
         for source, operation in self.operations(target):
             try:
                 doc = await self.router.run(f"{target.platform}:{source}", operation)
                 if not doc.metadata.get("partial"):
+                    self.diagnostics.pop(target.doc_id, None)
                     return doc
                 if partial_doc is None:
                     partial_doc = doc
-            except (RuntimeError, OSError, TimeoutError, TypeError, AttributeError, ValueError):
-                continue
+                code = "partial_content"
+            except (RuntimeError, OSError, TimeoutError, TypeError, AttributeError, ValueError) as exc:
+                code = failure_code(exc)
+            label = urlsplit(source).hostname if "://" in source else source
+            attempts.append((label or "configured_source", code))
+            if self.logger is not None:
+                self.logger.warning(
+                    "深读源失败 platform=%s key=%s source=%s stage=extract reason=%s",
+                    target.platform,
+                    target.doc_id,
+                    label,
+                    code,
+                )
+        self.diagnostics[target.doc_id] = tuple(attempts)
+        self.diagnostics.move_to_end(target.doc_id)
+        while len(self.diagnostics) > 128:
+            self.diagnostics.popitem(last=False)
         if partial_doc is not None:
             return partial_doc
-        raise SourceError("content_unavailable")
+        priority = [
+            "repository_not_public",
+            "floor_unavailable",
+            "verification_required",
+            "login_required",
+            "content_removed",
+            "upstream_404",
+            "upstream_410",
+            "upstream_403",
+            "upstream_429",
+        ]
+        codes = [code for _, code in attempts]
+        code = next((item for item in priority if item in codes), codes[0] if codes else "source_unavailable")
+        raise SourceError(code, attempts=attempts)
