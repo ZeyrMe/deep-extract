@@ -18,7 +18,7 @@ from .processors.summarizer import summarize_result, translate_text
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
 from .renderer.templates import format_duration, resolve_content_kind
-from .runtime import optional_api
+from .runtime import confirmed_api, optional_api, service_output
 
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
@@ -277,7 +277,19 @@ class BotMixin:
         self.jobs.add(task)
         task.add_done_callback(self.jobs.discard)
         self.router.record_session(chat.stream_id)
-        return ABORT if output else CONTINUE
+        if output:
+            # Preserve storage and downstream observers. The companion host
+            # integration suppresses only this message's conversational trigger.
+            updated = dict(message)
+            info = {**updated.get("message_info", {})}
+            info["additional_config"] = {
+                **(info.get("additional_config") or {}),
+                "service_handled": True,
+                "service_handled_plugin": "zeyr.deep-extract",
+            }
+            updated["message_info"] = info
+            return {"action": "continue", "modified_kwargs": {**kwargs, "message": updated}}
+        return CONTINUE
 
     async def process_share(self, targets, chat, output, timestamp):
         allowed_bot = set(self.config.bot.enabled_platforms)
@@ -349,7 +361,10 @@ class BotMixin:
     async def try_send(self, operation, *args, **kwargs):
         try:
             async with asyncio.timeout(30):
-                return sent(await operation(*args, **NO_HISTORY, **kwargs))
+                kind = "text" if getattr(operation, "__name__", "") == "text" else "image"
+                return sent(
+                    await service_output(self.ctx, operation, *args, kind=kind, **NO_HISTORY, **kwargs)
+                )
         except Exception:
             return False
 
@@ -687,9 +702,7 @@ class BotMixin:
             shared_at = datetime.fromtimestamp(float(timestamp), UTC).isoformat()
         except (TypeError, ValueError, OSError, OverflowError):
             shared_at = datetime.now(UTC).isoformat()
-        await optional_api(
-            self.ctx,
-            "zeyr.mai-insights.ingest_shared_link",
+        payload = dict(
             origin_kind="group_shared_link",
             source_group=chat.anchor,
             shared_by={"user_id": chat.user_id, "nickname": chat.nickname[:120]},
@@ -700,3 +713,31 @@ class BotMixin:
             url=public_url(doc.canonical_url),
             shared_at=shared_at,
         )
+        key = f"{chat.anchor}:{doc.doc_id}:{chat.user_id}"
+        try:
+            await confirmed_api(self.ctx, "zeyr.mai-insights.ingest_shared_link", **payload)
+        except Exception:
+            if getattr(self, "ingest_outbox", None) is not None:
+                pending = self.ingest_outbox.data.setdefault("pending", {})
+                pending[key] = {"payload": payload, "attempts": 0, "retry_at": 0}
+                await self.ingest_outbox.commit()
+
+    async def flush_ingest_outbox(self):
+        import time
+
+        pending = self.ingest_outbox.data.setdefault("pending", {})
+        for key, row in list(pending.items())[:20]:
+            if row["retry_at"] > time.time() or row["attempts"] >= 8:
+                continue
+            try:
+                result = await confirmed_api(
+                    self.ctx, "zeyr.mai-insights.ingest_shared_link", **row["payload"]
+                )
+                if result is None:
+                    continue
+                pending.pop(key, None)
+            except Exception:
+                row["attempts"] += 1
+                row["retry_at"] = time.time() + min(3600, 30 * 2 ** row["attempts"])
+            self.ingest_outbox.mark_dirty()
+        await self.ingest_outbox.flush()

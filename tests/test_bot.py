@@ -69,7 +69,9 @@ async def test_silent_hook_reserves_exact_stream_and_preserves_conversation():
     assert await strict_plugin.passive_extract(inbound("帮我解读 https://github.com/a/b")) == {
         "action": "continue"
     }
-    assert await strict_plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "abort"}
+    assert (await strict_plugin.passive_extract(inbound("https://github.com/a/b")))["modified_kwargs"][
+        "message"
+    ]["message_info"]["additional_config"]["service_handled"] is True
     await strict_plugin.on_unload()
     strict_plugin.ctx.chat.open_session.assert_awaited_once_with(
         "qq", "group", group_id="123", account_id="bot", scope=""
@@ -80,9 +82,9 @@ async def test_silent_hook_reserves_exact_stream_and_preserves_conversation():
     )
     long_msg = "字" * 105 + " https://github.com/a/b"
     assert await plugin.passive_extract(inbound(long_msg)) == {"action": "continue"}
-    assert await plugin.passive_extract(inbound("好家伙快看看这个项目 https://github.com/a/b")) == {
-        "action": "abort"
-    }
+    assert (await plugin.passive_extract(inbound("好家伙快看看这个项目 https://github.com/a/b")))[
+        "modified_kwargs"
+    ]["message"]["message_info"]["additional_config"]["service_handled"] is True
     await plugin.on_unload()
 
 
@@ -125,7 +127,9 @@ async def test_failed_session_does_not_start_cooldown_and_later_share_continues(
     plugin = configured_hook(Config(bot={"enabled": True}), open_session=open_session)
     try:
         assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
-        assert await plugin.passive_extract(inbound("https://github.com/a/c")) == {"action": "abort"}
+        assert (await plugin.passive_extract(inbound("https://github.com/a/c")))["modified_kwargs"][
+            "message"
+        ]["message_info"]["additional_config"]["service_handled"] is True
         assert await plugin.passive_extract(inbound("https://github.com/a/d")) == {"action": "continue"}
         assert open_session.await_count == 2
         assert plugin.process_share.call_count == 1
@@ -150,7 +154,7 @@ async def test_hook_rechecks_cooldown_after_overlapping_session_opens():
             plugin.passive_extract(inbound("https://github.com/a/b")),
             plugin.passive_extract(inbound("https://github.com/a/c")),
         )
-        assert sorted(decision["action"] for decision in decisions) == ["abort", "continue"]
+        assert sum("modified_kwargs" in decision for decision in decisions) == 1
         assert plugin.process_share.call_count == 1
     finally:
         await plugin.on_unload()
@@ -192,6 +196,8 @@ async def test_render_unavailable_sends_historyless_fallback(monkeypatch):
     )
     assert hybrid.call_args.args[0][0]["type"] == "text"
     assert hybrid.call_args.kwargs == {
+        "service_output": True,
+        "service_grant_id": "",
         "storage_message": False,
         "sync_to_maisaka_history": False,
         "return_details": True,
@@ -297,9 +303,9 @@ async def test_bot_enabled_platforms_restricts_cards_only():
         await asyncio.gather(*plugin.jobs)
         assert plugin.process_share.await_args.args[2] is False
         plugin.jobs.clear()
-        assert await plugin.passive_extract(inbound("https://www.bilibili.com/video/av2")) == {
-            "action": "abort"
-        }
+        assert (await plugin.passive_extract(inbound("https://www.bilibili.com/video/av2")))[
+            "modified_kwargs"
+        ]["message"]["message_info"]["additional_config"]["service_handled"] is True
         await asyncio.gather(*plugin.jobs)
         assert plugin.process_share.await_args.args[2] is True
     finally:

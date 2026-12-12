@@ -17,6 +17,7 @@ from .network import Network, SourceError, failure_code, public_url
 from .processors.summarizer import outline, summarize
 from .processors.vision_grid import inspect
 from .router import RequestRouter
+from .runtime import StateFile
 from .service import ExtractionService
 
 ERROR_LABELS = {
@@ -116,8 +117,12 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         self.jobs = set()
         self.health = {}
         self.cache_summary = {"files": 0, "bytes": 0}
+        self.ingest_outbox = None
 
     async def on_load(self):
+        self.ingest_outbox = StateFile(
+            self.ctx.paths.data_dir / "ingest-outbox.json", {"schema_version": 1, "pending": {}}
+        )
         limits = self.config.limits
         net = self.config.network
         self.cache = CacheStore(
@@ -153,7 +158,8 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         while True:
             try:
                 await asyncio.to_thread(self.cache.prune)
-            except OSError:
+                await self.flush_ingest_outbox()
+            except (OSError, RuntimeError, TimeoutError):
                 self.ctx.logger.warning("深读缓存清理失败")
             await asyncio.sleep(60)
 
