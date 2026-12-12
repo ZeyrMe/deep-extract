@@ -20,6 +20,11 @@ class CardBlock:
     duration: str = ""
     is_hero: bool = False
     total_images: int = 0
+    faded: bool = False
+    lang: str = ""
+    start_line: int = 1
+    highlight_lines: tuple[int, int] = (0, 0)
+    as_markdown: bool = False
 
 
 def text_chunks(text, *, kind="text", title="", meta=""):
@@ -47,7 +52,7 @@ def paginate(blocks, max_pages, budget=1350):
     for block in blocks:
         chunks = (
             [block]
-            if (block.image or block.images or block.comments)
+            if (block.image or block.images or block.comments or block.kind == "code")
             else list(text_chunks(block.text, kind=block.kind, title=block.title, meta=block.meta))
         )
         for chunk in chunks:

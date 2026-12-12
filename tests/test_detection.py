@@ -60,3 +60,16 @@ def test_mirror_urls_canonicalize_to_same_doc_id():
         u = detect_links(upstream_url)[0]
         assert m.doc_id == u.doc_id
         assert m.canonical_url == u.canonical_url
+
+
+def test_github_blob_code_urls_and_line_anchors():
+    from deep_extract.service import supported
+
+    t1 = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L10-L25")[0]
+    t2 = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L25-L10")[0]
+    t3 = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L10")[0]
+    assert t1.platform == "github"
+    assert t1.doc_id == t2.doc_id
+    assert t1.doc_id != t3.doc_id
+    assert supported(t1)
+    assert supported(t3)

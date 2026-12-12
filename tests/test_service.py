@@ -186,3 +186,178 @@ async def test_tool_and_api_return_friendly_chinese_errors():
     unsupported = await plugin.api_extract("https://example.com/unknown")
     assert not unsupported["success"]
     assert "暂不支持" in unsupported["error"]
+
+
+def test_effective_length_and_latin_07_truncation():
+    from deep_extract.processors.language import effective_length, truncate_to_units
+
+    assert effective_length("中" * 1000) == 1000
+    assert effective_length(" ".join(["word"] * 700)) == 1000
+    assert effective_length(" ".join(["word"] * 701)) > 1000
+    clipped, truncated = truncate_to_units(" ".join(["word"] * 1000), 1200)
+    assert truncated is True
+    assert effective_length(clipped) <= 1200
+    assert len(clipped.split()) <= 840
+
+
+def test_clean_readme_strips_html_badges_and_keeps_diagrams():
+    raw = (
+        "<div align='center'>\n"
+        "<a href='https://x'><img src='https://img.shields.io/badge/a-b'></a>\n"
+        "<picture><img src='https://api.star-history.com/chart?repos=a/b'></picture>\n"
+        "# Title\n"
+        "</div>\n\n"
+        "![diagram](docs/diagram.png)\n"
+    )
+    cleaned = github.clean_readme(raw)
+    assert "shields.io" not in cleaned
+    assert "star-history" not in cleaned
+    assert "# Title" in cleaned
+    assert "![diagram](docs/diagram.png)" in cleaned
+
+
+@pytest.mark.asyncio
+async def test_github_code_file_and_repo_context_cache(tmp_path):
+    cache = CacheStore(tmp_path)
+    code_target = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L2-L3")[0]
+    code_src = "import os\n\ndef main():\n    return 1\n"
+    readme_src = "# Repo\nThis project does awesome things."
+    net = AsyncMock()
+    net.fetch.side_effect = [
+        Payload(
+            code_target.url,
+            json.dumps({"private": False, "description": "Repo desc"}).encode(),
+            "application/json",
+        ),
+        Payload(
+            code_target.url,
+            json.dumps(
+                {
+                    "type": "file",
+                    "size": len(code_src),
+                    "encoding": "base64",
+                    "content": base64.b64encode(code_src.encode()).decode(),
+                }
+            ).encode(),
+            "application/json",
+        ),
+        Payload(
+            code_target.url,
+            json.dumps({"content": base64.b64encode(readme_src.encode()).decode()}).encode(),
+            "application/json",
+        ),
+    ]
+    doc = await github.extract(code_target, net, cache=cache)
+    assert doc.metadata["kind"] == "file"
+    assert doc.metadata["file_path"] == "src/app.py"
+    assert doc.metadata["file_lang"] == "python"
+    assert doc.metadata["line_start"] == 2 and doc.metadata["line_end"] == 3
+    assert "awesome things" in doc.metadata["repo_readme_excerpt"]
+
+    # When repo summary is cached, subpages reuse it without fetching README again.
+    github.write_repo_cache(cache, "owner", "repo", "summary", "已缓存仓库摘要")
+    pr_target = detect_links("https://github.com/owner/repo/pull/7")[0]
+    pr_net = AsyncMock()
+    pr_net.fetch.side_effect = [
+        Payload(
+            pr_target.url,
+            json.dumps({"private": False, "description": "Repo desc"}).encode(),
+            "application/json",
+        ),
+        Payload(
+            pr_target.url,
+            json.dumps(
+                {
+                    "title": "Fix bug",
+                    "merged": False,
+                    "state": "open",
+                    "body": "fix",
+                    "additions": 12,
+                    "deletions": 4,
+                    "changed_files": 2,
+                }
+            ).encode(),
+            "application/json",
+        ),
+    ]
+    pr_doc = await github.extract(pr_target, pr_net, comments=0, cache=cache)
+    assert pr_net.fetch.await_count == 2
+    assert pr_doc.metadata["additions"] == 12 and pr_doc.metadata["changed_files"] == 2
+
+    # Binary files are rejected cleanly.
+    bin_target = detect_links("https://github.com/owner/repo/blob/main/a.bin")[0]
+    bin_net = AsyncMock()
+    bin_net.fetch.side_effect = [
+        Payload(bin_target.url, json.dumps({"private": False}).encode(), "application/json"),
+        Payload(
+            bin_target.url,
+            json.dumps(
+                {
+                    "type": "file",
+                    "size": 8,
+                    "encoding": "base64",
+                    "content": base64.b64encode(b"\x00\x01\x02\x03").decode(),
+                }
+            ).encode(),
+            "application/json",
+        ),
+    ]
+    with pytest.raises(SourceError, match="binary_file"):
+        await github.extract(bin_target, bin_net)
+
+
+@pytest.mark.asyncio
+async def test_summarizer_uses_4096_tokens_and_injects_repo_context(tmp_path):
+    from types import SimpleNamespace
+
+    from deep_extract.processors.summarizer import SUMMARY_MAX_TOKENS, summarize_result
+
+    cache = CacheStore(tmp_path)
+    llm_calls = []
+
+    async def fake_generate(messages, **kwargs):
+        llm_calls.append((messages, kwargs))
+        return {"response": "这是一个用于测试的项目摘要。"}
+
+    plugin = SimpleNamespace(
+        config=Config(),
+        cache=cache,
+        ctx=SimpleNamespace(llm=SimpleNamespace(generate=fake_generate)),
+    )
+    repo_doc = NormalizedDoc(
+        "repo_doc",
+        "github",
+        "https://github.com/owner/repo",
+        "https://github.com/owner/repo",
+        title="owner/repo",
+        text="word " * 800,
+        metadata={"kind": "repo", "repo_slug": "owner/repo"},
+    )
+    summary_text, is_ai = await summarize_result(plugin, repo_doc, 1000, translate=True)
+    assert is_ai is True
+    assert "测试的项目摘要" in summary_text
+    assert llm_calls[0][1]["max_tokens"] == SUMMARY_MAX_TOKENS == 4096
+    assert github.read_repo_cache(cache, "owner", "repo", "summary") == summary_text
+
+    pr_doc = NormalizedDoc(
+        "pr_doc",
+        "github",
+        "https://github.com/owner/repo/pull/8",
+        "https://github.com/owner/repo/pull/8",
+        title="Add caching",
+        text="word " * 800,
+        metadata={
+            "kind": "pr",
+            "repo_slug": "owner/repo",
+            "number": "8",
+            "state": "open",
+            "additions": 10,
+            "deletions": 2,
+            "changed_files": 1,
+        },
+    )
+    await summarize_result(plugin, pr_doc, 1000, translate=True)
+    pr_payload = llm_calls[1][0][1]["content"]
+    assert "仓库简介摘要：这是一个用于测试的项目摘要。" in pr_payload
+    assert "[本次总结目标：Pull Request #8]" in pr_payload
+    assert "+10/-2, 1 files" in pr_payload

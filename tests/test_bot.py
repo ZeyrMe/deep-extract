@@ -253,13 +253,17 @@ async def test_github_repository_card_keeps_description_and_skips_full_readme(mo
     plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
     render = AsyncMock(return_value=[b"summary card"])
     monkeypatch.setattr("deep_extract.bot.render_cards", render)
-    monkeypatch.setattr("deep_extract.bot.summarize", AsyncMock(return_value="概括 README 内容"))
+    monkeypatch.setattr(
+        "deep_extract.bot.summarize_result", AsyncMock(return_value=("概括 README 内容", True))
+    )
     url = "https://github.com/a/b"
     doc = NormalizedDoc("doc", "github", url, url, text="文" * 1100, metadata={"description": "仓库简介"})
     await plugin.send_doc(doc, "stream")
     render.assert_awaited_once()
-    assert render.await_args.args[2][0].kind == "summary"
-    assert render.await_args.args[2][0].text == "仓库简介\n\n概括 README 内容"
+    blocks = render.await_args.args[2]
+    assert len(blocks) == 1
+    assert blocks[0].kind == "summary"
+    assert blocks[0].text == "概括 README 内容"
 
 
 @pytest.mark.asyncio
@@ -796,3 +800,134 @@ def test_markdown_and_article_table_rendering():
     assert "> 名言" in extracted[1].text
     assert "| 列A | 列B |" in extracted[2].text
     assert extracted[3].text == "普通段落"
+
+
+@pytest.mark.asyncio
+async def test_summary_failure_fallback_omits_fake_ai_summary_title(monkeypatch):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config()
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
+    render = AsyncMock(return_value=[b"fallback card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+    monkeypatch.setattr(
+        "deep_extract.bot.summarize_result", AsyncMock(return_value=("甲" * 1000 + "…", False))
+    )
+    url = "https://github.com/a/b"
+    doc = NormalizedDoc("doc", "github", url, url, text="甲" * 1500, metadata={"kind": "repo"})
+    await plugin.send_doc(doc, "stream")
+    blocks = render.await_args.args[2]
+    assert all(b.kind != "summary" for b in blocks)
+    assert blocks[0].faded is True
+
+
+@pytest.mark.asyncio
+async def test_short_foreign_uses_ai_translation_without_truncation(monkeypatch):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config(bot={"translate": True})
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
+    render = AsyncMock(return_value=[b"translated card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+    tr_mock = AsyncMock(return_value="这是完整译文")
+    monkeypatch.setattr("deep_extract.bot.translate_text", tr_mock)
+    english = " ".join(["hello"] * 120)
+    doc = NormalizedDoc(
+        "doc_en",
+        "github",
+        "https://github.com/a/b/issues/5",
+        "https://github.com/a/b/issues/5",
+        title="Short Issue",
+        text=english,
+        metadata={"kind": "issue", "number": "5", "state": "open"},
+    )
+    await plugin.send_doc(doc, "stream")
+    tr_mock.assert_awaited_once()
+    assert tr_mock.await_args.args[2] == english
+    blocks = render.await_args.args[2]
+    assert len(blocks) == 1
+    assert blocks[0].kind == "translation"
+    assert blocks[0].title == "AI 翻译"
+    assert blocks[0].faded is False
+    html = card(doc, blocks, 1, 1, "深读")
+    assert "AI 翻译" in html
+    assert "background:var(--soft)" not in html.split(".trans-section{")[1].split("}")[0]
+
+
+@pytest.mark.asyncio
+async def test_long_foreign_issue_runs_parallel_summary_and_pretruncated_translation(monkeypatch):
+    from deep_extract.models import CommentItem
+    from deep_extract.processors.language import effective_length
+
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config(bot={"translate": True})
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
+    render = AsyncMock(return_value=[b"issue card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+    sum_mock = AsyncMock(return_value=("简练问题摘要", True))
+    tr_mock = AsyncMock(return_value="截断后的译文")
+    monkeypatch.setattr("deep_extract.bot.summarize_result", sum_mock)
+    monkeypatch.setattr("deep_extract.bot.translate_text", tr_mock)
+    long_en = " ".join(["word"] * 1000)
+    doc = NormalizedDoc(
+        "doc_issue",
+        "github",
+        "https://github.com/a/b/issues/9",
+        "https://github.com/a/b/issues/9",
+        title="Long Issue",
+        text=long_en,
+        comments=[CommentItem("alice", "looks good", 2)],
+        metadata={"kind": "issue", "number": "9", "state": "open"},
+    )
+    await plugin.send_doc(doc, "stream")
+    sum_mock.assert_awaited_once()
+    tr_mock.assert_awaited_once()
+    sent_to_tr = tr_mock.await_args.args[2]
+    assert effective_length(sent_to_tr) <= 1200
+    assert len(sent_to_tr.split()) < 1000
+    blocks = render.await_args.args[2]
+    assert [b.kind for b in blocks] == ["summary", "translation", "comments"]
+    assert blocks[1].faded is True and blocks[1].as_markdown is True
+
+
+@pytest.mark.asyncio
+async def test_github_code_file_card_highlighting_and_clamp(monkeypatch):
+    plugin = Plugin()
+    plugin._plugin_config_instance = Config(bot={"translate": True})
+    plugin._ctx = SimpleNamespace(send=SimpleNamespace(image=AsyncMock(return_value=True)))
+    render = AsyncMock(return_value=[b"code card"])
+    monkeypatch.setattr("deep_extract.bot.render_cards", render)
+    sum_mock = AsyncMock(return_value=("该模块负责核心路由分发。", True))
+    tr_mock = AsyncMock()
+    monkeypatch.setattr("deep_extract.bot.summarize_result", sum_mock)
+    monkeypatch.setattr("deep_extract.bot.translate_text", tr_mock)
+
+    code_lines = [f"def fn_{i}(x: int) -> int:\n    return x + {i}" for i in range(1, 25)]
+    code_text = "\n".join(code_lines)
+    doc = NormalizedDoc(
+        "doc_code",
+        "github",
+        "https://github.com/a/b/blob/main/src/router.py#L4-L6",
+        "https://github.com/a/b/blob/main/src/router.py#L4-L6",
+        title="router.py",
+        author="a",
+        text=code_text,
+        metadata={
+            "kind": "file",
+            "file_path": "src/router.py",
+            "file_ref": "main",
+            "file_lang": "python",
+            "line_count": len(code_text.splitlines()),
+            "line_start": 4,
+            "line_end": 6,
+        },
+    )
+    await plugin.send_doc(doc, "stream")
+    tr_mock.assert_not_awaited()
+    assert sum_mock.await_args.kwargs.get("force") is True
+    blocks = render.await_args.args[2]
+    assert [b.kind for b in blocks] == ["summary", "code"]
+    assert blocks[1].faded is True
+    assert blocks[1].highlight_lines == (4, 6)
+    html = card(doc, blocks, 1, 1, "内容概要")
+    assert "gh-file-bar" in html and "src/router.py" in html and "L4-L6" in html
+    assert "is-clamped" in html and "code-fade" in html and "is-hl" in html
+    assert "tok-" in html

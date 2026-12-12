@@ -24,7 +24,7 @@ SHORT_HOSTS = {
 }
 PATHS = {
     "bilibili": r"/(?:video/[^/]+|read/(?:cv[0-9]+|mobile)|opus/[0-9]+|bangumi/play/(?:ep|ss)[0-9]+|[0-9]+)(?:/|$)",
-    "github": r"/[^/]+/[^/]+(?:/(?:issues|pulls?|releases)(?:/.*)?|/(?:blob|tree)/.+/README[^/]*|)$",
+    "github": r"/[^/]+/[^/]+(?:/(?:issues|pulls?|releases)(?:/.*)?|/blob/[^/]+/.+|/tree/.+/README[^/]*|)$",
     "x_twitter": r"/[^/]+/status/[0-9]+(?:/|$)",
     "wechat": r"/s(?:/|$)",
     "coolapk": r"/feed/[0-9]+$",
@@ -225,7 +225,15 @@ class ExtractionService:
             for source in sources.github_sources:
                 yield (
                     source,
-                    partial(github.extract, target, net, base=source, token=token, comments=comments),
+                    partial(
+                        github.extract,
+                        target,
+                        net,
+                        base=source,
+                        token=token,
+                        comments=comments,
+                        cache=self.cache,
+                    ),
                 )
         elif platform == "bilibili":
             sessdata = os.environ.get(getattr(sources, "bilibili_sessdata_env", "") or "", "")

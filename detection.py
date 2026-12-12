@@ -11,6 +11,7 @@ URL_RE = re.compile(r"https?://[^\s<>\[\]）)】。，！？；、]+", re.I)
 ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:(?i:BV)[0-9A-Za-z]{10}|(?i:av|cv)[0-9]{2,19})(?![A-Za-z0-9_])")
 BV_ALPHABET = "FcwAPNKTMug3GV5Lj7EJnHpWsx4tb8haYeviqBz6rkCy12mUSDQX9RdoZf"
 WEIBO_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_GH_LINE_ANCHOR_RE = re.compile(r"^L([0-9]+)(?:-L?([0-9]+))?$", re.I)
 
 
 def weibo_article_id(url):
@@ -193,6 +194,13 @@ def content_identity(platform: str, url: str, floor: str = "") -> str:
             if route == ["pull"]:
                 route = ["pulls"]
             identity = "repo:" + repo + ("/" + "/".join(route) if route else "")
+            if not floor and route and route[0] == "blob" and len(route) >= 3:
+                if anchor := _GH_LINE_ANCHOR_RE.fullmatch(parts.fragment):
+                    start = int(anchor[1])
+                    end = int(anchor[2]) if anchor[2] else start
+                    if start > end:
+                        start, end = end, start
+                    identity += f"#L{start}" if end == start else f"#L{start}-L{end}"
     elif platform == "x_twitter":
         if match := re.search(r"/status/([0-9]+)(?:/|$)", path):
             identity = f"status:{_number(match[1])}"

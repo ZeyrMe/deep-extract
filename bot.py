@@ -13,8 +13,8 @@ from maibot_sdk.types import HookOrder
 from .detection import ID_RE, URL_RE
 from .ecosystem import ChatIdentity
 from .network import SourceError, failure_code, public_url
-from .processors.language import language
-from .processors.summarizer import summarize, transform
+from .processors.language import effective_length, language, truncate_to_units
+from .processors.summarizer import summarize_result, translate_text
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
 from .renderer.templates import format_duration, resolve_content_kind
@@ -23,6 +23,84 @@ from .runtime import optional_api
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
 NO_HISTORY = {"storage_message": False, "sync_to_maisaka_history": False, "return_details": True}
+CARD_BODY_TRUNCATE_UNITS = 1200
+
+
+def _est_visual_lines(line: str) -> int:
+    return max(1, (len(line.expandtabs(4)) + 55) // 56)
+
+
+def _prepare_code_snippet(doc) -> tuple[str, int, tuple[int, int], bool]:
+    lines = (doc.text or "").splitlines()
+    if not lines:
+        return "", 1, (0, 0), False
+    total = len(lines)
+    meta = doc.metadata or {}
+    line_start = meta.get("line_start")
+    line_end = meta.get("line_end") or line_start
+    if isinstance(line_start, int) and line_start >= 1:
+        start_idx = max(1, line_start - 3)
+        end_target = min(total, max(start_idx, int(line_end)))
+        taken = []
+        visual = 0
+        for idx in range(start_idx, total + 1):
+            line = lines[idx - 1]
+            v = _est_visual_lines(line)
+            if taken and idx > end_target + 3 and (visual + v > 34 or visual >= 26):
+                break
+            if taken and visual + v > 42:
+                break
+            taken.append(line)
+            visual += v
+        last_idx = start_idx + len(taken) - 1
+        highlight = (line_start, int(line_end))
+        faded = last_idx < total or visual > 25
+        return "\n".join(taken), start_idx, highlight, faded
+
+    taken = []
+    visual = 0
+    for line in lines:
+        v = _est_visual_lines(line)
+        if taken and visual + v > 35:
+            break
+        taken.append(line)
+        visual += v
+    faded = len(taken) < total or visual > 25
+    return "\n".join(taken), 1, (0, 0), faded
+
+
+def _truncate_body_blocks(body: list[CardBlock], max_units: int) -> tuple[list[CardBlock], bool]:
+    out: list[CardBlock] = []
+    used = 0
+    truncated = False
+    for block in body:
+        if block.image or block.images or block.comments:
+            out.append(block)
+            continue
+        remaining = max_units - used
+        if remaining <= 0:
+            truncated = True
+            break
+        block_units = effective_length(block.text)
+        if block_units <= remaining:
+            out.append(block)
+            used += block_units
+            continue
+        clipped, did_cut = truncate_to_units(block.text, remaining)
+        if clipped:
+            out.append(
+                CardBlock(
+                    text=clipped,
+                    kind=block.kind,
+                    title=block.title,
+                    meta=block.meta,
+                    faded=did_cut,
+                    as_markdown=block.as_markdown,
+                )
+            )
+        truncated = did_cut
+        break
+    return out, truncated
 
 
 def is_social_gallery(doc) -> bool:
@@ -277,18 +355,38 @@ class BotMixin:
 
     async def card_content(self, doc):
         bot = self.config.bot
+        gh_kind = doc.metadata.get("kind", "") if doc.platform == "github" else ""
+        is_code_file = doc.platform == "github" and gh_kind == "file"
+        repository_home = doc.platform == "github" and (
+            gh_kind == "repo" or len(urlsplit(doc.url).path.strip("/").split("/")) == 2
+        )
         threshold = bot.floor_summary_threshold if doc.floor_target else bot.card_summary_threshold
-        foreign = language(doc.text) not in {"zh", "unknown"}
-        long = not doc.is_list and len(doc.text) > threshold
+        foreign = (not is_code_file) and language(doc.text) not in {"zh", "unknown"}
+        long = (not doc.is_list) and (is_code_file or effective_length(doc.text) > threshold)
         translation = ""
-        text = doc.text
-        if long:
-            text = await summarize(self, doc, threshold, translate=bot.translate and foreign)
-        elif bot.translate and foreign:
-            translation = doc.metadata.get("translation_zh") or await transform(
-                self, doc.text, "将正文译成简体中文，保留专名与数字。", ""
+        summary_text = doc.text
+        summary_is_ai = False
+        body_truncated = False
+
+        if long and bot.translate and foreign and not repository_home and not is_code_file:
+            body_source, body_truncated = truncate_to_units(doc.text, CARD_BODY_TRUNCATE_UNITS)
+            (summary_text, summary_is_ai), translation = await asyncio.gather(
+                summarize_result(self, doc, threshold, translate=True),
+                translate_text(self, doc.doc_id, body_source, markdown=(doc.platform == "github")),
             )
-        return text, translation, long
+        elif long:
+            summary_text, summary_is_ai = await summarize_result(
+                self, doc, threshold, translate=bot.translate or foreign, force=is_code_file
+            )
+        elif bot.translate and foreign:
+            quote_data = doc.metadata.get("quote") if isinstance(doc.metadata.get("quote"), dict) else None
+            target_text = (
+                str(doc.metadata["main_text"]) if (quote_data and doc.metadata.get("main_text")) else doc.text
+            )
+            translation = doc.metadata.get("translation_zh") or await translate_text(
+                self, doc.doc_id, target_text, markdown=(doc.platform == "github")
+            )
+        return summary_text, summary_is_ai, translation, long, body_truncated
 
     async def send_doc(self, doc, stream_id) -> bool:
         bot = self.config.bot
@@ -307,13 +405,14 @@ class BotMixin:
                     "\n".join(f"[{item['time']}] {item['text']}" for item in video_ai["outline"][:12])
                 )
             text = "\n\n".join(ai_parts) or doc.text
-            translation, long = "", False
+            summary_is_ai, translation, long, body_truncated = False, "", False, False
         else:
-            text, translation, long = await self.card_content(doc)
-        repository_home = doc.platform == "github" and len(urlsplit(doc.url).path.strip("/").split("/")) == 2
-        description = doc.metadata.get("description") if repository_home else None
-        if long and description and not text.startswith(description):
-            text = f"{description}\n\n{text}"
+            text, summary_is_ai, translation, long, body_truncated = await self.card_content(doc)
+        gh_kind = doc.metadata.get("kind", "") if doc.platform == "github" else ""
+        is_code_file = doc.platform == "github" and gh_kind == "file"
+        repository_home = doc.platform == "github" and (
+            gh_kind == "repo" or len(urlsplit(doc.url).path.strip("/").split("/")) == 2
+        )
         archetype = resolve_content_kind(doc)
         social_gallery = is_social_gallery(doc)
         inline = {block.url for block in doc.blocks if block.kind == "image"} if not social_gallery else set()
@@ -344,7 +443,7 @@ class BotMixin:
             elif block.url in inline and block.url in pictures:
                 raw, (_, height) = pictures[block.url]
                 body.append(CardBlock(image=raw, height=height, kind="image"))
-        if not body and doc.text:
+        if not body and doc.text and not is_code_file:
             if doc.platform == "github":
                 body = [CardBlock(text=doc.text, kind="markdown")]
             else:
@@ -352,27 +451,66 @@ class BotMixin:
 
         duration_label = format_duration(doc.metadata.get("duration") or doc.metadata.get("video_duration"))
         quote_data = doc.metadata.get("quote") if isinstance(doc.metadata.get("quote"), dict) else None
+        has_translation = bool(translation and translation != doc.text)
 
         if video_ai:
             main = [CardBlock(text=text, kind="bili_ai", title="AI 视频总结")]
             desc = doc.metadata.get("description")
             if desc:
                 main.append(CardBlock(text=str(desc)[:400], kind="desc"))
+        elif is_code_file:
+            main = []
+            if summary_is_ai:
+                main.append(CardBlock(text=text, kind="summary", title="AI 摘要"))
+            snippet, start_line, highlight, code_faded = _prepare_code_snippet(doc)
+            if snippet:
+                main.append(
+                    CardBlock(
+                        text=snippet,
+                        kind="code",
+                        lang=str(doc.metadata.get("file_lang") or ""),
+                        start_line=start_line,
+                        highlight_lines=highlight,
+                        faded=code_faded,
+                        title=str(doc.metadata.get("file_path") or doc.title or ""),
+                    )
+                )
         elif long:
             if doc.platform == "bilibili" and transcript_source == "subtitle":
                 main = [CardBlock(text=text, kind="callout", title="字幕提炼要点")]
                 if desc := doc.metadata.get("description"):
                     main.append(CardBlock(text=str(desc)[:400], kind="desc"))
             elif repository_home:
-                main = [CardBlock(text=text, kind="summary", title="AI 摘要")]
+                if summary_is_ai:
+                    main = [CardBlock(text=text, kind="summary", title="AI 摘要")]
+                else:
+                    main, _ = _truncate_body_blocks(body, CARD_BODY_TRUNCATE_UNITS)
             else:
-                main = [CardBlock(text=text, kind="summary", title="AI 摘要"), *body]
+                main = [CardBlock(text=text, kind="summary", title="AI 摘要")] if summary_is_ai else []
+                if has_translation:
+                    main.append(
+                        CardBlock(
+                            text=translation,
+                            kind="translation",
+                            title="AI 翻译",
+                            faded=body_truncated,
+                            as_markdown=(doc.platform == "github"),
+                        )
+                    )
+                else:
+                    clipped_body, _ = _truncate_body_blocks(body, CARD_BODY_TRUNCATE_UNITS)
+                    main.extend(clipped_body)
         elif quote_data and doc.metadata.get("main_text"):
             q_author = str(quote_data.get("author") or "")
             q_handle = f"@{quote_data['handle']}" if quote_data.get("handle") else ""
             q_title = " · ".join(filter(None, [str(quote_data.get("kind") or "引用"), q_author, q_handle]))
+            lead_block = (
+                CardBlock(text=translation, kind="translation", title="AI 翻译")
+                if has_translation
+                else CardBlock(text=str(doc.metadata["main_text"]))
+            )
             main = [
-                CardBlock(text=str(doc.metadata["main_text"])),
+                lead_block,
                 CardBlock(
                     text=str(quote_data.get("text") or ""),
                     kind="quote",
@@ -381,11 +519,21 @@ class BotMixin:
             ]
         elif archetype == "video":
             main = [CardBlock(text=b.text, kind="desc") if not b.image else b for b in body]
+            if has_translation:
+                main.append(CardBlock(text=translation, kind="translation", title="AI 翻译"))
+        elif has_translation:
+            image_blocks = [b for b in body if b.image]
+            main = [
+                CardBlock(
+                    text=translation,
+                    kind="translation",
+                    title="AI 翻译",
+                    as_markdown=(doc.platform == "github"),
+                ),
+                *image_blocks,
+            ]
         else:
             main = list(body)
-
-        if translation and translation != doc.text:
-            main.append(CardBlock(text=translation, kind="translation", title="简中译文"))
 
         if archetype == "video" and cover:
             raw, (_, height) = pictures[cover]
@@ -447,7 +595,11 @@ class BotMixin:
             await render_cards(
                 self, doc, body, "完整正文", bot.max_pages, single_long=bot.long_image, avatar=avatar_bytes
             )
-            if long and not bot.long_image and bot.forward_full_text and not repository_home
+            if long
+            and not bot.long_image
+            and bot.forward_full_text
+            and not repository_home
+            and not is_code_file
             else []
         )
         raw_images = (

@@ -7,6 +7,16 @@ from urllib.parse import urlsplit
 
 from .icons import icon, platform_icon
 
+try:
+    from pygments import highlight as _pygments_highlight
+    from pygments.formatters import HtmlFormatter as _PygmentsFormatter
+    from pygments.lexers import TextLexer as _TextLexer
+    from pygments.lexers import get_lexer_by_name as _get_lexer_by_name
+    from pygments.lexers import get_lexer_for_filename as _get_lexer_for_filename
+    from pygments.util import ClassNotFound as _PygmentsClassNotFound
+except ImportError:  # pragma: no cover - optional fallback for minimal environments
+    _pygments_highlight = None
+
 LABELS = {
     "bilibili": "哔哩哔哩",
     "github": "GitHub",
@@ -650,6 +660,56 @@ def _render_comments(block, skin: dict[str, str], total_replies=None) -> str:
     )
 
 
+def _highlight_code(
+    code: str,
+    lang: str,
+    filename: str,
+    start_line: int,
+    highlight_lines: tuple[int, int],
+) -> str:
+    if _pygments_highlight is not None:
+        lexer = None
+        if lang:
+            try:
+                lexer = _get_lexer_by_name(lang, stripnl=False)
+            except _PygmentsClassNotFound:
+                lexer = None
+        if lexer is None and filename:
+            try:
+                lexer = _get_lexer_for_filename(filename, stripnl=False)
+            except _PygmentsClassNotFound:
+                lexer = None
+        if lexer is None:
+            lexer = _TextLexer(stripnl=False)
+        rendered = _pygments_highlight(
+            code,
+            lexer,
+            _PygmentsFormatter(nowrap=True, classprefix="tok-"),
+        )
+        raw_lines = rendered.splitlines()
+    else:
+        raw_lines = [escape(line) for line in code.splitlines()]
+    hl_start, hl_end = highlight_lines
+    rows: list[str] = []
+    for offset, line_html in enumerate(raw_lines):
+        lineno = start_line + offset
+        hl_cls = " is-hl" if (hl_start and hl_start <= lineno <= hl_end) else ""
+        body_html = line_html if line_html else "&nbsp;"
+        rows.append(
+            f"<div class='code-line{hl_cls}'>"
+            f"<span class='code-ln'>{lineno}</span>"
+            f"<span class='code-tx'>{body_html}</span>"
+            "</div>"
+        )
+    return "".join(rows)
+
+
+def _wrap_fade(html: str, faded: bool) -> str:
+    if not faded:
+        return html
+    return f"<div class='fade-clamp'>{html}<div class='fade-veil'></div></div>"
+
+
 def _render_block(block, archetype: str, skin: dict[str, str] | None = None) -> str:
     if block.kind == "media_grid":
         return _render_media_grid(block)
@@ -716,13 +776,30 @@ def _render_block(block, archetype: str, skin: dict[str, str] | None = None) -> 
             f"<p class='desc-text'>{_inline_md(escape(block.text)).replace(chr(10), '<br>')}</p>"
             "</section>"
         )
+    if block.kind == "code":
+        lines_html = _highlight_code(
+            block.text,
+            block.lang,
+            block.title,
+            block.start_line,
+            block.highlight_lines,
+        )
+        clamped = " is-clamped" if block.faded else ""
+        fade_html = "<div class='code-fade'></div>" if block.faded else ""
+        return f"<section class='code-viewer{clamped}'><div class='code-lines'>{lines_html}</div>{fade_html}</section>"
     if block.kind == "translation":
-        return (
+        body_html = (
+            f"<div class='trans-prose md-prose'>{render_markdown(block.text)}</div>"
+            if block.as_markdown
+            else f"<p class='trans-text'>{_inline_md(escape(block.text)).replace(chr(10), '<br>')}</p>"
+        )
+        inner = (
             "<div class='trans-section'>"
-            f"<div class='trans-head'>{icon('languages', 13)}<span>{escape(block.title or '简中译文')}</span></div>"
-            f"<p class='trans-text'>{_inline_md(escape(block.text)).replace(chr(10), '<br>')}</p>"
+            f"<div class='trans-head'>{icon('languages', 13)}<span>{escape(block.title or 'AI 翻译')}</span></div>"
+            f"{body_html}"
             "</div>"
         )
+        return _wrap_fade(inner, block.faded)
     if block.kind == "quote":
         title = f"<div class='quote-author'>{escape(block.title)}</div>" if block.title else ""
         return (
@@ -731,14 +808,15 @@ def _render_block(block, archetype: str, skin: dict[str, str] | None = None) -> 
             "</div>"
         )
     if block.kind == "markdown":
-        return f"<div class='prose md-prose'>{render_markdown(block.text)}</div>"
+        return _wrap_fade(f"<div class='prose md-prose'>{render_markdown(block.text)}</div>", block.faded)
     paragraphs = [p for p in block.text.split("\n\n") if p.strip()]
     if not paragraphs:
         return ""
     cls = "social-p" if archetype == "social_feed" else ("gallery-p" if archetype == "gallery" else "prose-p")
-    return "".join(
+    para_html = "".join(
         f"<p class='{cls}'>{_inline_md(escape(p)).replace(chr(10), '<br>')}</p>" for p in paragraphs
     )
+    return _wrap_fade(para_html, block.faded)
 
 
 def _render_video_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
@@ -966,9 +1044,25 @@ def _render_github_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
     status = _status_pill(doc)
     if status:
         pills.append(status)
+    if meta.get("is_floor") or getattr(doc, "floor_target", ""):
+        pills.append("<span class='gh-pill pill-gray'>评论楼层</span>")
     for lbl in (meta.get("labels") or [])[:4]:
         pills.append(f"<span class='gh-label'>{escape(str(lbl))}</span>")
     pills_row = f"<div class='gh-pills'>{''.join(pills)}</div>" if pills else ""
+
+    file_bar = ""
+    if meta.get("kind") == "file" and meta.get("file_path"):
+        file_bits = [f"<span class='gh-file-path'>{escape(str(meta['file_path']))}</span>"]
+        if meta.get("file_ref"):
+            file_bits.append(f"<span class='gh-label'>{escape(str(meta['file_ref']))}</span>")
+        if meta.get("line_count"):
+            file_bits.append(f"<span class='gh-file-meta'>{int(meta['line_count'])} 行</span>")
+        if meta.get("line_start"):
+            ls = int(meta["line_start"])
+            le = int(meta.get("line_end") or ls)
+            range_txt = f"L{ls}" if le == ls else f"L{ls}-L{le}"
+            file_bits.append(f"<span class='gh-pill pill-blue'>{range_txt}</span>")
+        file_bar = f"<div class='gh-file-bar'>{''.join(file_bits)}</div>"
 
     stats = []
     lang = meta.get("language")
@@ -987,6 +1081,13 @@ def _render_github_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
         if val is not None and val != "":
             label = str(val) if key == "license" else _compact_num(val)
             stats.append(f"<span class='gh-stat'>{icon(ic, 13)} {escape(label)}</span>")
+    if meta.get("kind") == "pr" and ("additions" in meta or "deletions" in meta):
+        adds = int(meta.get("additions") or 0)
+        dels = int(meta.get("deletions") or 0)
+        diff_html = f"<span class='gh-diff-add'>+{adds}</span> <span class='gh-diff-del'>-{dels}</span>"
+        if meta.get("changed_files") is not None:
+            diff_html += f" · {int(meta['changed_files'])} files"
+        stats.append(f"<span class='gh-stat'>{diff_html}</span>")
     stats_row = f"<div class='gh-stats'>{''.join(stats)}</div>" if stats else ""
 
     topics = meta.get("topics") or []
@@ -999,7 +1100,7 @@ def _render_github_header(doc, avatar: bytes, skin: dict[str, str]) -> str:
     )
     return (
         f"<header class='gh-head'>{lang_bar_html}"
-        f"<div class='gh-head-inner'>{top_row}{title}{pills_row}{stats_row}{topics_row}</div></header>"
+        f"<div class='gh-head-inner'>{top_row}{title}{file_bar}{pills_row}{stats_row}{topics_row}</div></header>"
     )
 
 
@@ -1165,9 +1266,13 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".s-name{font-size:15px}"
         ".s-body{padding:0 18px 14px}"
         ".social-p{margin:0 0 10px;font-size:15.5px;line-height:1.65;color:var(--text);word-break:break-word}"
-        ".trans-section{margin:10px 0;padding:10px 0 4px;border-top:1px solid var(--hairline)}"
-        ".trans-head{display:flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;color:var(--accent);margin-bottom:4px}"
-        ".trans-text{margin:0;font-size:14px;line-height:1.65;color:var(--muted)}"
+        ".trans-section{margin:10px 0 0;padding:10px 0 0;border-top:1px solid var(--hairline);background:transparent}"
+        ".gh-body>.trans-section:first-child,.a-body>.trans-section:first-child,.g-body>.trans-section:first-child,.s-body>.trans-section:first-child,.summary-section+.trans-section,.summary-section+.fade-clamp .trans-section,.gh-body>.fade-clamp:first-child .trans-section,.a-body>.fade-clamp:first-child .trans-section{margin-top:0;padding-top:0;border-top:none}"
+        ".trans-head{display:flex;align-items:center;gap:5px;font-size:11.5px;font-weight:700;color:var(--accent);margin-bottom:5px}"
+        ".trans-text{margin:0;font-size:14.5px;line-height:1.72;color:var(--text)}"
+        ".trans-prose p{font-size:14px;line-height:1.72;color:var(--text)}"
+        ".fade-clamp{position:relative}"
+        ".fade-veil{position:absolute;left:0;right:0;bottom:0;height:68px;pointer-events:none;background:linear-gradient(to top,var(--page-bg) 0%,var(--page-bg) 18%,transparent 100%);backdrop-filter:blur(1.2px);-webkit-backdrop-filter:blur(1.2px);mask-image:linear-gradient(to top,#000 0%,#000 45%,transparent 100%);-webkit-mask-image:linear-gradient(to top,#000 0%,#000 45%,transparent 100%)}"
         ".quote-card{margin:10px 0 12px;padding:11px 13px;border:1px solid var(--hairline);border-radius:12px;background:var(--band)}"
         ".quote-author{font-size:12.5px;font-weight:700;color:var(--text);margin-bottom:4px}"
         ".quote-text{margin:0;font-size:13.5px;line-height:1.58;color:var(--muted)}"
@@ -1238,7 +1343,37 @@ def card(doc, blocks, number, total, variant, *, truncated=False, theme="platfor
         ".md-table th{background:var(--band);font-weight:700;color:var(--text)}"
         ".code-block{margin:10px 0;padding:11px 13px;border-radius:8px;background:var(--band);border:1px solid var(--hairline);overflow:hidden}"
         ".code-block code{background:transparent;padding:0;font-size:12px;line-height:1.55;white-space:pre-wrap;word-break:break-word}"
-        ".md-link{color:var(--accent)}"
+        ".gh-file-bar{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px}"
+        ".gh-file-path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--muted);background:var(--band);padding:2px 8px;border-radius:6px;border:1px solid var(--hairline);word-break:break-all}"
+        ".gh-file-meta{font-size:11.5px;color:var(--subtle);font-weight:600}"
+        ".gh-diff-add{color:#1a7f37;font-weight:700}"
+        ".gh-diff-del{color:#cf222e;font-weight:700}"
+        ".code-viewer{position:relative;margin:4px 0 6px;border:1px solid var(--hairline);border-radius:8px;background:var(--band);overflow:hidden}"
+        ".code-viewer.is-clamped .code-lines{max-height:calc(30 * 1.55em);overflow:hidden}"
+        ".code-lines{padding:8px 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.55}"
+        ".code-line{display:flex;align-items:flex-start;padding:0 12px 0 6px}"
+        ".code-line.is-hl{background:var(--soft)}"
+        ".code-ln{width:36px;flex-shrink:0;text-align:right;padding-right:10px;color:var(--subtle);user-select:none;font-variant-numeric:tabular-nums}"
+        ".code-tx{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--text)}"
+        ".code-fade{position:absolute;left:0;right:0;bottom:0;height:96px;pointer-events:none;background:linear-gradient(to top,var(--band) 0%,var(--band) 16%,transparent 100%);backdrop-filter:blur(2px);-webkit-backdrop-filter:blur(2px);mask-image:linear-gradient(to top,#000 0%,#000 45%,transparent 100%);-webkit-mask-image:linear-gradient(to top,#000 0%,#000 45%,transparent 100%)}"
+        + (
+            ".tok-k,.tok-kc,.tok-kd,.tok-kn,.tok-kp,.tok-kr,.tok-kt{color:#ff7b72;font-weight:600}"
+            ".tok-s,.tok-sa,.tok-sb,.tok-sc,.tok-dl,.tok-sd,.tok-s2,.tok-se,.tok-sh,.tok-si,.tok-sx,.tok-sr,.tok-s1,.tok-ss{color:#a5d6ff}"
+            ".tok-c,.tok-ch,.tok-cm,.tok-cp,.tok-cpf,.tok-c1,.tok-cs{color:#8b949e;font-style:italic}"
+            ".tok-nf,.tok-fm,.tok-nc,.tok-ne{color:#d2a8ff}"
+            ".tok-mi,.tok-mf,.tok-mh,.tok-mo,.tok-il,.tok-nb,.tok-bp{color:#79c0ff}"
+            ".tok-o,.tok-ow,.tok-nt{color:#ff7b72}"
+            ".tok-na,.tok-nd{color:#ffa657}"
+            if theme == "dark"
+            else ".tok-k,.tok-kc,.tok-kd,.tok-kn,.tok-kp,.tok-kr,.tok-kt{color:#cf222e;font-weight:600}"
+            ".tok-s,.tok-sa,.tok-sb,.tok-sc,.tok-dl,.tok-sd,.tok-s2,.tok-se,.tok-sh,.tok-si,.tok-sx,.tok-sr,.tok-s1,.tok-ss{color:#0a3069}"
+            ".tok-c,.tok-ch,.tok-cm,.tok-cp,.tok-cpf,.tok-c1,.tok-cs{color:#6e7781;font-style:italic}"
+            ".tok-nf,.tok-fm,.tok-nc,.tok-ne{color:#8250df}"
+            ".tok-mi,.tok-mf,.tok-mh,.tok-mo,.tok-il,.tok-nb,.tok-bp{color:#0550ae}"
+            ".tok-o,.tok-ow,.tok-nt{color:#cf222e}"
+            ".tok-na,.tok-nd{color:#953800}"
+        )
+        + ".md-link{color:var(--accent)}"
         # Continuation & Footer
         ".cont-head{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid var(--hairline)}"
         ".cont-left{display:flex;align-items:center;gap:8px;min-width:0}"
