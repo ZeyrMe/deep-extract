@@ -244,9 +244,9 @@ license-expression==30.4.4 \
     --hash=sha256:421788fdcadb41f049d2dc934ce666626265aeccefddd25e162a26f23bcbf8a4 \
     --hash=sha256:73448f0aacd8d0808895bdc4b2c8e01a8d67646e4188f887375398c761f340fd
     # via cyclonedx-python-lib
-maibot-plugin-sdk==2.23.0 \
-    --hash=sha256:68c29e1986bebe94211d1e0e543ea36f6363b29f9976e51d4badc72e9b2de4a8 \
-    --hash=sha256:fc83c52cb281477b1f3c940e86a6e0dd50bb15f3af9d478cbbe7cb1b6504ff6c
+maibot-plugin-sdk==2.24.0 \
+    --hash=sha256:076ac2118f6b9496f39c93969530e2fdeec42dff66584716d85985417fde4882 \
+    --hash=sha256:912e09282938f1375f085f4957b07691c1bf7680019a8134e75e5455c9068ed4
     # via deep-extract (pyproject.toml)
 markdown-it-py==4.3.0 \
     --hash=sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa \
