@@ -91,6 +91,8 @@ def _clean_url(raw: str) -> str:
         or port not in {None, 80, 443}
     ):
         return ""
+    if identify_platform(value) == "generic":
+        return public_url(urlunsplit(parts._replace(fragment="")))
     canonical_host = _canonicalize_mirror_host(host)
     path = parts.path.rstrip("/") or "/"
     if canonical_host.removeprefix("www.") == "x.com":
@@ -167,6 +169,8 @@ def _number(value: str) -> str:
 def content_identity(platform: str, url: str, floor: str = "") -> str:
     """Identify the resource, independently of its transport URL and access credentials."""
     parts = urlsplit(url)
+    if platform == "generic":
+        return "generic:" + public_url(urlunsplit(parts._replace(fragment="")))
     path = parts.path.rstrip("/")
     query = dict(parse_qsl(parts.query))
     identity = ""
@@ -275,7 +279,7 @@ def detect_links(
     allow_floor: bool = True,
 ) -> list[LinkTarget]:
     text = (text or "")[:24000]
-    found = [_clean_url(value) for value in URL_RE.findall(text)]
+    found = URL_RE.findall(text)
     for bare in ID_RE.findall(URL_RE.sub(" ", text)):
         token = bare.lower()
         if token.startswith("bv"):
@@ -294,6 +298,7 @@ def detect_links(
         canonical = _clean_url(value)
         if not canonical:
             continue
+        value = canonical
         parts = urlsplit(canonical)
         fragment = parts.fragment
         floor = (

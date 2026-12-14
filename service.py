@@ -150,7 +150,12 @@ class ExtractionService:
                 return target
             raise
         matches = self.matches(payload.url)
-        if not matches or matches[0].doc_id == target.doc_id or is_short(matches[0]):
+        if (
+            not matches
+            or matches[0].platform != target.platform
+            or matches[0].doc_id == target.doc_id
+            or is_short(matches[0])
+        ):
             if self.sources.external_url:
                 return target
             raise SourceError("shortlink_unresolved")
@@ -160,12 +165,13 @@ class ExtractionService:
             )
         return matches[0]
 
-    async def get(self, target, *, resolved=False):
+    async def get(self, target, *, resolved=False, web_scope=None):
         if self.closed:
             raise SourceError("plugin_disabled")
-        if target.platform not in self.sources.enabled_platforms and not (
-            target.platform == "generic" and self.fetch_page
-        ):
+        if target.platform == "generic":
+            if not self.fetch_page or web_scope is None:
+                raise SourceError("unsupported_link")
+        elif target.platform not in self.sources.enabled_platforms:
             raise SourceError("platform_disabled")
         async with asyncio.timeout(self.limits.timeout_seconds * 3):
             if not resolved:
@@ -174,7 +180,7 @@ class ExtractionService:
                 raise SourceError("plugin_disabled")
             task = self.pending.get(target.doc_id)
             if task is None:
-                task = asyncio.create_task(self._get_doc(target))
+                task = asyncio.create_task(self._get_doc(target, web_scope))
                 self.pending[target.doc_id] = task
                 task.add_done_callback(partial(self._finished, target.doc_id))
             # One cancelled caller must not cancel extraction for the other waiters.
@@ -193,13 +199,18 @@ class ExtractionService:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _get_doc(self, target):
+    async def _get_doc(self, target, web_scope):
         async with asyncio.timeout(self.limits.timeout_seconds * 3):
             async with self.slots:
                 cached = await asyncio.to_thread(self.cache.get_doc, target.doc_id)
                 if cached:
                     return cached
-                doc = await self.extract(target)
+                if target.platform == "generic":
+                    doc = await self.router.run(
+                        "generic:better-search", partial(self.fetch_page, target, web_scope)
+                    )
+                else:
+                    doc = await self.extract(target)
                 doc.url = public_url(doc.url)
                 doc.canonical_url = public_url(doc.canonical_url)
                 doc.text = doc.text[:200_000]
@@ -224,9 +235,7 @@ class ExtractionService:
             sources.external_url,
             os.environ.get(sources.external_token_env, ""),
         )
-        if platform == "generic" and self.fetch_page:
-            yield "better-search", partial(self.fetch_page, target)
-        elif platform == "github":
+        if platform == "github":
             token = os.environ.get(sources.github_token_env, "")
             for source in sources.github_sources:
                 yield (

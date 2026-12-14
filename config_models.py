@@ -257,11 +257,11 @@ class BotOptions(PluginConfigBase):
 
     enabled: bool = Field(
         False,
-        description="群友单纯发一条链接、BV 号或分享卡时，安静回复手机长图卡片。",
+        description="群友分享已开启的平台链接、编号或分享卡时，回复手机长图卡片。",
         json_schema_extra={
             "label": "自动发解析卡片",
             "order": 1,
-            "hint": "开启后只在群友单纯甩链接时安静发图卡，不会打断正常聊天，也不写进麦麦记忆。",
+            "hint": "普通网页不发卡。平台分享可带附言，长度由下方设置控制。",
         },
     )
     max_share_context_chars: int = Field(
@@ -725,8 +725,19 @@ class Config(PluginConfigBase):
     )
     search_fallback: bool = Field(
         True,
-        description="遇到未识别的普通网页时，交给已安装的 better-search 读取正文。",
-        json_schema_extra={"label": "普通网页兜底", "hint": "不会覆盖已关闭的平台或内容类型。"},
+        description="按需调用深读工具或接口时，允许 better-search 读取普通网页。",
+        json_schema_extra={
+            "label": "按需读取普通网页",
+            "hint": "不触发群聊自动读取或发卡，不覆盖已关闭的平台或内容类型。",
+        },
+    )
+    insights_web_enabled: bool = Field(
+        False,
+        description="允许为见闻在后台读取群里分享的普通网页，不发卡，不接管聊天。",
+        json_schema_extra={
+            "label": "见闻采集普通网页",
+            "hint": "默认关闭。需开启见闻联动，并同时通过见闻采集规则和 better-search 的会话范围检查。",
+        },
     )
     bot: BotOptions = Field(default_factory=BotOptions)
     platforms: PlatformToggles = Field(default_factory=PlatformToggles)

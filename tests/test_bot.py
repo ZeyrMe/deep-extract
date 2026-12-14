@@ -48,6 +48,191 @@ def api_result(data, *, success=True):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://news.example/story",
+        "别点开，我只是存一下 https://news.example/story",
+        "讨论" * 55 + " https://news.example/story",
+        "https://download.example/package.zip",
+        "https://storage.example/page?from=share",
+        "https://one.example/page https://two.example/page",
+    ],
+)
+async def test_web_links_never_take_over_chat_or_schedule_default_background_work(text):
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=True), call=AsyncMock())
+    assert await plugin.passive_extract(inbound(text)) == {"action": "continue"}
+    assert not plugin.jobs and not plugin.router.cooling("qq-stream")
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.ctx.api.get.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("web_enabled", [False, True])
+async def test_native_cards_take_priority_even_when_web_collection_is_enabled(web_enabled):
+    config = Config(
+        bot={"enabled": True},
+        insights_enabled=True,
+        insights_web_enabled=web_enabled,
+        limits={"max_links": 2},
+    )
+    plugin = configured_hook(config)
+    decision = await plugin.passive_extract(
+        inbound(
+            "https://one.example/a https://two.example/b https://github.com/a/b https://x.com/test/status/20"
+        )
+    )
+    await asyncio.gather(*plugin.jobs)
+    assert decision["modified_kwargs"]["message"]["message_info"]["additional_config"]["service_handled"]
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert output and [target.platform for target in targets] == ["github", "x_twitter"]
+
+
+@pytest.mark.asyncio
+async def test_duplicate_native_and_web_collection_never_take_over_chat():
+    config = Config(bot={"enabled": True}, insights_enabled=True, insights_web_enabled=True)
+    plugin = configured_hook(config)
+    plugin.router.record_sent("qq-stream", detect_links("https://github.com/a/b")[0].doc_id)
+    decision = await plugin.passive_extract(inbound("https://github.com/a/b https://news.example/story"))
+    await asyncio.gather(*plugin.jobs)
+    assert decision == {"action": "continue"}
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert not output and [target.platform for target in targets] == ["generic"]
+    assert not plugin.router.cooling("qq-stream")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [None, False, "true", 1, TimeoutError(), ConnectionError()])
+async def test_collection_needs_explicit_consent_before_resolving_or_reading(answer):
+    call = AsyncMock(return_value=api_result({"value": answer}))
+    if isinstance(answer, Exception):
+        call.side_effect = answer
+    plugin = configured_hook(Config(insights_enabled=True, insights_web_enabled=True), call=call)
+    del plugin.process_share
+    plugin.service.resolve = AsyncMock()
+    plugin.service.get = AsyncMock()
+    decision = await plugin.passive_extract(inbound("https://b23.tv/demo https://news.example/story"))
+    await asyncio.gather(*plugin.jobs)
+    assert decision == {"action": "continue"}
+    call.assert_awaited_once_with(
+        "zeyr.mai-insights.can_ingest_shared_link", version="1", platform="qq", group_id="123", user_id="456"
+    )
+    plugin.service.resolve.assert_not_awaited()
+    plugin.service.get.assert_not_awaited()
+    assert not plugin.router.cooling("insights:qq-stream") and not plugin.router.cooling("qq-stream")
+
+
+@pytest.mark.asyncio
+async def test_observation_status_timeout_never_claims_conversation():
+    plugin = configured_hook(Config(bot={"enabled": True}), call=AsyncMock(side_effect=TimeoutError()))
+    assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        api_result({"value": True}),
+        api_result(None),
+        api_result({}),
+        api_result({"value": 0}),
+        api_result({"value": "false"}),
+        api_result({"value": False}, success=False),
+        TimeoutError(),
+    ],
+)
+async def test_registered_bot_or_uncertain_sender_preserves_conversation(answer):
+    async def lookup(name, **kwargs):
+        if name == "zeyr.mai-circle.is_bot":
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        return api_result({"value": False})
+
+    call = AsyncMock(side_effect=lookup)
+    plugin = configured_hook(Config(bot={"enabled": True}), call=call)
+    assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
+    call.assert_any_await("zeyr.mai-circle.is_bot", version="1", platform="qq", user_id="456")
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+    assert not plugin.router.cooling("qq-stream")
+
+
+@pytest.mark.asyncio
+async def test_card_checks_run_together_and_cancel_blocked_peers():
+    started = set()
+    cancelled = set()
+
+    async def blocked(name, **kwargs):
+        started.add(name)
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.add(name)
+
+    plugin = configured_hook(Config(bot={"enabled": True}), call=blocked)
+    async with asyncio.timeout(3):
+        assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
+    assert started == cancelled == {"zeyr.mai-insights.is_observation_group", "zeyr.mai-circle.is_bot"}
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_card_without_sender_only_checks_observation_group():
+    call = AsyncMock(return_value=api_result({"value": False}))
+    plugin = configured_hook(Config(bot={"enabled": True}), call=call)
+    message = inbound("https://github.com/a/b")
+    message["message_info"].pop("user_info")
+    assert "modified_kwargs" in await plugin.passive_extract(message)
+    await asyncio.gather(*plugin.jobs)
+    call.assert_awaited_once_with(
+        "zeyr.mai-insights.is_observation_group", version="1", platform="qq", group_id="123"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["circle_is_bot", "service_handled"])
+async def test_handled_or_bot_message_skips_all_share_work(flag):
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=True))
+    message = inbound("https://github.com/owner/project")
+    message["message_info"]["additional_config"] = {flag: True}
+    assert await plugin.passive_extract(message) == {"action": "continue"}
+    plugin.ctx.api.get.assert_not_awaited()
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+    assert not plugin.router.cooling("qq-stream")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "flag", ["is_self", "is_bot", "is_notify", "is_command", "is_at", "is_mentioned", "reply_to"]
+)
+async def test_ignored_messages_do_not_schedule_cards_or_ingest_even_without_account_id(flag):
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=True))
+    message = inbound("https://github.com/owner/project")
+    message.pop("account_id")
+    message[flag] = True
+    assert await plugin.passive_extract(message) == {"action": "continue"}
+    plugin.ctx.api.get.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ingest_preflight_allows_time_for_nested_scope_and_bot_checks(monkeypatch):
+    from deep_extract.bot import ShareIdentity
+
+    peer = AsyncMock(return_value={"value": True})
+    monkeypatch.setattr("deep_extract.bot.confirmed_api", peer)
+    plugin = configured_hook(Config(insights_enabled=True))
+    assert await plugin.can_ingest(ShareIdentity(platform="qq", user_id="u", group_id="g"))
+    assert peer.await_args.kwargs["timeout_seconds"] > 0.4 + 1.2
+
+
+@pytest.mark.asyncio
 async def test_optional_api_accepts_sdk_normalized_host_response():
     async def rpc_call(method, plugin_id, payload):
         assert method == "cap.call"
@@ -91,12 +276,14 @@ async def test_silent_hook_reserves_exact_stream_and_preserves_conversation():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("insights_enabled", [False, True])
 async def test_observation_group_remains_silent(insights_enabled):
-    call = AsyncMock(return_value=api_result({"value": True}))
+    call = AsyncMock(
+        side_effect=lambda name, **kwargs: api_result({"value": name.endswith("is_observation_group")})
+    )
     plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=insights_enabled), call=call)
     try:
         assert await plugin.passive_extract(inbound("https://github.com/a/b")) == {"action": "continue"}
         plugin.ctx.chat.open_session.assert_not_awaited()
-        call.assert_awaited_once_with(
+        call.assert_any_await(
             "zeyr.mai-insights.is_observation_group", version="1", platform="qq", group_id="123"
         )
         if insights_enabled:
@@ -174,11 +361,54 @@ async def test_full_queue_and_known_duplicates_preserve_inbound_message():
         plugin.jobs.clear()
         plugin.router.duplicate("qq-stream", detect_links(message["processed_plain_text"])[0].doc_id)
         assert await plugin.passive_extract(message) == {"action": "continue"}
-        plugin.ctx.chat.open_session.assert_awaited_once()
+        plugin.ctx.chat.open_session.assert_not_awaited()
         assert not plugin.router.cooling("qq-stream")
         plugin.process_share.assert_not_called()
     finally:
         await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+async def test_pending_link_after_cooldown_neither_claims_chat_nor_consumes_link_limit(monkeypatch):
+    now = 10.0
+    monkeypatch.setattr("deep_extract.router.time", SimpleNamespace(monotonic=lambda: now))
+    plugin = configured_hook(Config(bot={"enabled": True}, limits={"max_links": 1}, insights_enabled=True))
+    url = "https://github.com/owner/project"
+    doc_id = detect_links(url)[0].doc_id
+    assert plugin.router.claim("qq-stream", doc_id) == "claimed"
+    plugin.router.record_session("qq-stream")
+    now += plugin.router.cooldown_seconds + 1
+    assert await plugin.passive_extract(inbound(url)) == {"action": "continue"}
+    plugin.ctx.api.get.assert_not_awaited()
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+    assert not plugin.router.cooling("qq-stream") and not plugin.router.seen("qq-stream", doc_id)
+    assert plugin.router.claim_status("qq-stream", doc_id) == "pending"
+    other = "https://github.com/owner/other"
+    assert "modified_kwargs" in await plugin.passive_extract(inbound(f"{url} {other}"))
+    await asyncio.gather(*plugin.jobs)
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert output and [target.doc_id for target in targets] == [detect_links(other)[0].doc_id]
+
+
+@pytest.mark.asyncio
+async def test_link_claimed_during_session_open_preserves_chat_and_releases_for_retry():
+    message = inbound("https://github.com/owner/project")
+    doc_id = detect_links(message["processed_plain_text"])[0].doc_id
+
+    async def open_session(*args, **kwargs):
+        plugin.router.claim("qq-stream", doc_id)
+        return {"stream_id": "qq-stream"}
+
+    plugin = configured_hook(Config(bot={"enabled": True}), open_session=AsyncMock(side_effect=open_session))
+    assert await plugin.passive_extract(message) == {"action": "continue"}
+    assert not plugin.router.cooling("qq-stream")
+    plugin.process_share.assert_not_called()
+    plugin.router.release("qq-stream", doc_id)
+    plugin.ctx.chat.open_session = AsyncMock(return_value={"stream_id": "qq-stream"})
+    assert "modified_kwargs" in await plugin.passive_extract(message)
+    await asyncio.gather(*plugin.jobs)
+    plugin.process_share.assert_awaited_once()
 
 
 @pytest.mark.asyncio

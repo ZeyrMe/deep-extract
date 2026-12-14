@@ -46,13 +46,17 @@ class RequestRouter:
         self.record_sent(scope, doc_id)
         return False
 
-    def claim(self, scope: str, doc_id: str) -> str:
+    def claim_status(self, scope: str, doc_id: str) -> str | None:
         if self.seen(scope, doc_id):
             return "sent"
-        key = (scope, doc_id)
-        if key in self._pending:
+        if (scope, doc_id) in self._pending:
             return "pending"
-        self._pending.add(key)
+        return None
+
+    def claim(self, scope: str, doc_id: str) -> str:
+        if status := self.claim_status(scope, doc_id):
+            return status
+        self._pending.add((scope, doc_id))
         return "claimed"
 
     def release(self, scope: str, doc_id: str) -> None:
@@ -113,8 +117,21 @@ class RequestRouter:
                 if str(exc) not in {
                     "floor_unavailable",
                     "repository_not_public",
+                    "response_too_large",
+                    "image_dimensions",
+                    "video_duration_limit",
+                    "address_denied",
+                    "url_denied",
+                    "redirect_denied",
+                    "redirect_limit",
+                    "redirect_downgrade",
+                    "shortlink_unresolved",
+                    "upstream_400",
                     "upstream_404",
                     "upstream_410",
+                    "upstream_413",
+                    "upstream_414",
+                    "upstream_422",
                     "content_unavailable",
                     "content_removed",
                     "verification_required",

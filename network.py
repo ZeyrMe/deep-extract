@@ -226,5 +226,9 @@ def public_url(url: str) -> str:
             return ""
     except (TypeError, ValueError):
         return ""
-    query = [(key, value) for key, value in parse_qsl(parts.query) if key.lower() not in SENSITIVE_QUERY]
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key.lower() not in SENSITIVE_QUERY
+    ]
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))

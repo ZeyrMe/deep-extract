@@ -25,6 +25,22 @@ def test_single_digit_codec_names_are_not_bare_links():
     assert detect_links("https://www.bilibili.com/read/cv1")[0].platform == "bilibili"
 
 
+def test_web_content_keys_keep_meaningful_parameters_but_drop_secrets_and_fragments():
+    urls = [
+        "https://docs.example/item/?source=alpha&from=archive",
+        "https://docs.example/item/?source=beta&from=archive",
+        "https://docs.example/item/?source=alpha&from=live",
+        "https://docs.example/item?source=alpha&from=archive",
+        "http://docs.example/item/?source=alpha&from=archive",
+        "https://docs.example/item/?feature=one&feature=two",
+        "https://docs.example/item/?feature=two&feature=one",
+        "https://docs.example/item/?feature=",
+    ]
+    targets = detect_links(" ".join([*urls, urls[0] + "&token=fixture#reply-2"]))
+    assert [target.url for target in targets] == urls
+    assert len({target.doc_id for target in targets}) == len(urls)
+
+
 def test_split_forum_platforms_and_bilibili_part_identity():
     rows = detect_links(
         "https://bbs.nga.cn/read.php?tid=1&pid=22 https://tieba.baidu.com/p/33?pid=44 "

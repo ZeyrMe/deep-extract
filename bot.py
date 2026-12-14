@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import math
 import re
 import time
 from dataclasses import dataclass
@@ -13,14 +12,14 @@ from maibot_sdk import HookHandler
 from maibot_sdk.types import HookOrder
 
 from .detection import ID_RE, URL_RE
-from .ecosystem import ChatIdentity
+from .ecosystem import ChatIdentity, anchor
 from .network import SourceError, failure_code, public_url
 from .processors.language import effective_length, language, truncate_to_units
 from .processors.summarizer import summarize_result, translate_text
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
 from .renderer.templates import format_duration, resolve_content_kind
-from .runtime import PeerRejected, confirmed_api, optional_api, service_output
+from .runtime import PeerRejected, confirmed_api, service_output
 
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
@@ -40,6 +39,10 @@ RETRYABLE_RPC_CODES = {
     "E_RELOAD_IN_PROGRESS",
     "E_SHUTTING_DOWN",
 }
+
+
+def valid_timestamp(value):
+    return type(value) in (int, float) and 0 <= value < 253402300800
 
 
 def _est_visual_lines(line: str) -> int:
@@ -233,58 +236,106 @@ class BotMixin:
     async def remember_scope(self, message=None, **kwargs):
         return await self.passive_extract(message=message, **kwargs)
 
+    def card_target(self, target):
+        allowed = self.config.bot.enabled_platforms
+        return target.platform != "generic" and (not allowed or target.platform in allowed)
+
+    async def peer_allows(self, name, **kwargs):
+        try:
+            response = await confirmed_api(self.ctx, name, timeout_seconds=2, require_data=True, **kwargs)
+        except PeerRejected:
+            return False
+        except Exception:
+            return None
+        if isinstance(response, dict) and isinstance(response.get("value"), bool):
+            return response["value"]
+        return None
+
+    async def can_ingest(self, chat):
+        if not self.config.insights_enabled or not chat.group_id or not chat.user_id:
+            return False
+        return await self.peer_allows(
+            "zeyr.mai-insights.can_ingest_shared_link",
+            platform=chat.platform,
+            group_id=chat.group_id,
+            user_id=chat.user_id,
+        )
+
+    async def card_allowed(self, chat):
+        checks = [("zeyr.mai-insights.is_observation_group", {"group_id": chat.group_id})]
+        if chat.user_id:
+            checks.append(("zeyr.mai-circle.is_bot", {"user_id": chat.user_id}))
+        try:
+            async with asyncio.timeout(0.4):
+                answers = await asyncio.gather(
+                    *(
+                        confirmed_api(self.ctx, name, platform=chat.platform, require_data=True, **identity)
+                        for name, identity in checks
+                    ),
+                    return_exceptions=True,
+                )
+        except TimeoutError:
+            return False
+        return all(
+            answer is None or (isinstance(answer, dict) and answer.get("value") is False)
+            for answer in answers
+        )
+
     @HookHandler("chat.receive.after_process", order=HookOrder.EARLY)
     async def passive_extract(self, message=None, **kwargs):
-        if not message or message.get("is_notify"):
-            return CONTINUE
-        self.scope_gate.remember(ChatIdentity.from_message(message), self.config.scope.max_tracked_streams)
-        if not self.service or not self.config.enabled:
+        if not message or message.get("is_notify") or message.get("is_self"):
             return CONTINUE
         chat = ShareIdentity.from_message(message)
+        self.scope_gate.remember(
+            ChatIdentity(chat.platform, chat.user_id, chat.group_id, chat.stream_id),
+            self.config.scope.max_tracked_streams,
+        )
+        if not self.service or not self.config.enabled:
+            return CONTINUE
         if chat.platform != "qq" or not chat.group_id or not chat.stream_id:
             return CONTINUE
         if not (self.config.bot.enabled or self.config.insights_enabled):
             return CONTINUE
         if any(message.get(flag) for flag in ("is_command", "is_mentioned", "is_at", "reply_to", "is_bot")):
             return CONTINUE
+        additional = (message.get("message_info") or {}).get("additional_config") or {}
+        if additional.get("circle_is_bot") or additional.get("service_handled"):
+            return CONTINUE
         if chat.account_id and chat.account_id == chat.user_id:
             return CONTINUE
         text, only_share = share_message(message, max_context_chars=self.config.bot.max_share_context_chars)
         if text.lstrip().startswith(("/", "！", "!")):
             return CONTINUE
-        targets = self.service.matches(text)
+        cards = self.config.bot.enabled and only_share
+        collect = self.config.insights_enabled and bool(chat.user_id)
+        if not cards and not collect:
+            return CONTINUE
+        insight_scope = f"insights:{chat.stream_id}"
+
+        def available(target, output):
+            scope = chat.stream_id if output and self.card_target(target) else insight_scope
+            return self.router.claim_status(scope, target.doc_id) is None
+
+        targets = [
+            target
+            for target in self.service.matches(text)
+            if (
+                (cards and self.card_target(target))
+                or (collect and (target.platform != "generic" or self.config.insights_web_enabled))
+            )
+            and available(target, cards)
+        ]
         capacity = self.config.limits.max_parallel * 2
         if (
             not targets
-            or (not only_share and not self.config.insights_enabled)
             or len(self.jobs) >= capacity
             or self.router.cooling(chat.stream_id)
-            or not await self.in_scope(message)
+            or not await self.target_in_scope(chat.platform, chat.group_id, chat.user_id, chat.stream_id)
         ):
             return CONTINUE
-        if any(target.platform == "generic" for target in targets[: self.config.limits.max_links]):
-            try:
-                async with asyncio.timeout(0.4):
-                    available = await self.ctx.api.get("zeyr.better-search.fetch", version="1")
-            except Exception:
-                available = False
-            if not available:
-                targets = [target for target in targets if target.platform != "generic"]
-                if not targets:
-                    return CONTINUE
-        targets = targets[: self.config.limits.max_links]
-        allowed_bot = set(self.config.bot.enabled_platforms)
-        bot_targets = [target for target in targets if not allowed_bot or target.platform in allowed_bot]
-        output = self.config.bot.enabled and only_share and bool(bot_targets)
+        output = cards and any(self.card_target(target) for target in targets)
         if output:
-            observed = await optional_api(
-                self.ctx,
-                "zeyr.mai-insights.is_observation_group",
-                platform=chat.platform,
-                group_id=chat.group_id,
-            )
-            if isinstance(observed, dict) and observed.get("value") is True:
-                output = False
+            output = await self.card_allowed(chat)
         if output:
             try:
                 async with asyncio.timeout(2):
@@ -294,17 +345,23 @@ class BotMixin:
                 output = isinstance(opened, dict) and opened.get("stream_id") == chat.stream_id
             except Exception:
                 output = False
-        if not output and not self.config.insights_enabled:
+        if not output and not collect:
             return CONTINUE
-        scope = chat.stream_id if output else f"insights:{chat.stream_id}"
-        targets = [target for target in targets if not self.router.seen(scope, target.doc_id)]
+        targets = [target for target in targets if available(target, output)]
+        targets.sort(
+            key=lambda target: (output and not self.card_target(target), target.platform == "generic")
+        )
+        targets = targets[: self.config.limits.max_links]
+        output = output and any(self.card_target(target) for target in targets)
+        if not output and (not collect or self.router.cooling(insight_scope)):
+            return CONTINUE
         if not targets or len(self.jobs) >= capacity or self.router.cooling(chat.stream_id):
             return CONTINUE
         task = asyncio.create_task(self.process_share(targets, chat, output, message.get("timestamp")))
         self.jobs.add(task)
         task.add_done_callback(self.jobs.discard)
-        self.router.record_session(chat.stream_id)
         if output:
+            self.router.record_session(chat.stream_id)
             # Preserve storage and downstream observers. The companion host
             # integration suppresses only this message's conversational trigger.
             updated = dict(message)
@@ -319,14 +376,40 @@ class BotMixin:
         return CONTINUE
 
     async def process_share(self, targets, chat, output, timestamp):
-        allowed_bot = set(self.config.bot.enabled_platforms)
+        session = chat.stream_id if output else f"insights:{chat.stream_id}"
+        stamp = self.router.session_stamp(session)
+        try:
+            collect = await self.can_ingest(chat)
+            web_scope = None
+            if (
+                collect
+                and self.config.insights_web_enabled
+                and any(item.platform == "generic" for item in targets)
+            ):
+                web_scope = await self.allowed_web_scope(chat)
+        except asyncio.CancelledError:
+            if output:
+                self.router.release_session(session, stamp)
+            raise
+        targets = [
+            target
+            for target in targets
+            if (output and self.card_target(target))
+            or (collect and (target.platform != "generic" or web_scope is not None))
+        ]
+        if not targets:
+            return
+        if not output:
+            if self.router.cooling(session):
+                return
+            self.router.record_session(session)
+            stamp = self.router.session_stamp(session)
         canonical = set()
         skipped = 0
         succeeded = False
         failed = False
-        stamp = self.router.session_stamp(chat.stream_id)
         for target in targets:
-            send_card = output and (not allowed_bot or target.platform in allowed_bot)
+            send_card = output and self.card_target(target)
             scope = chat.stream_id if send_card else f"insights:{chat.stream_id}"
             claimed = None
             stage = "resolve"
@@ -340,17 +423,18 @@ class BotMixin:
                 claimed = resolved.doc_id
                 canonical.add(resolved.doc_id)
                 stage = "extract"
-                doc = await self.service.get(resolved, resolved=True)
-                stage = "ingest"
-                await self.ingest_shared(doc, chat, timestamp)
-                if send_card and (not allowed_bot or doc.platform in allowed_bot):
+                doc = await self.service.get(resolved, resolved=True, web_scope=web_scope)
+                if collect:
+                    stage = "ingest"
+                    await self.ingest_shared(doc, chat, timestamp)
+                if send_card and self.card_target(doc):
                     stage = "send"
                     if not await self.send_doc(doc, chat.stream_id):
                         raise SourceError("delivery_failed")
                     succeeded = True
                 self.router.record_sent(scope, resolved.doc_id)
             except asyncio.CancelledError:
-                self.router.release_session(chat.stream_id, stamp)
+                self.router.release_session(session, stamp)
                 raise
             except Exception as exc:
                 failed = True
@@ -376,8 +460,8 @@ class BotMixin:
                 if claimed is not None:
                     self.router.release(scope, claimed)
         if failed and not succeeded:
-            self.router.release_session(chat.stream_id, stamp)
-        expected = sum(1 for t in targets if not allowed_bot or t.platform in allowed_bot)
+            self.router.release_session(session, stamp)
+        expected = sum(self.card_target(target) for target in targets)
         if output and expected and skipped == expected:
             await self.try_send(
                 self.ctx.send.text,
@@ -744,7 +828,7 @@ class BotMixin:
         outcome = await self.ingest_outcome(payload)
         if self.ingest_outbox is None or outcome == "absent":
             return
-        pending = self.ingest_outbox.data.setdefault("pending", {})
+        pending = self.pending_ingest()
         if outcome == "retry":
             now = time.time()
             previous = self.prune_ingest_outbox(now).get(key, {})
@@ -765,7 +849,9 @@ class BotMixin:
 
     async def ingest_outcome(self, payload):
         try:
-            response = await confirmed_api(self.ctx, "zeyr.mai-insights.ingest_shared_link", **payload)
+            response = await confirmed_api(
+                self.ctx, "zeyr.mai-insights.ingest_shared_link", require_data=True, **payload
+            )
             return "absent" if response is None else "done"
         except (PeerRejected, PermissionError):
             return "done"
@@ -777,19 +863,26 @@ class BotMixin:
             self.ctx.logger.warning("见闻投递已跳过，原因 %s", type(exc).__name__)
             return "done"
 
+    def pending_ingest(self):
+        pending = self.ingest_outbox.data.get("pending")
+        if not isinstance(pending, dict):
+            pending = self.ingest_outbox.data["pending"] = {}
+            self.ingest_outbox.mark_dirty()
+        return pending
+
     def prune_ingest_outbox(self, now):
-        pending = self.ingest_outbox.data.setdefault("pending", {})
+        pending = self.pending_ingest()
         for key, row in list(pending.items()):
             if not (
                 self.config.enabled
                 and self.config.insights_enabled
                 and isinstance(row, dict)
                 and isinstance(row.get("payload"), dict)
-                and isinstance(row.get("attempts"), int)
+                and (self.config.insights_web_enabled or row["payload"].get("origin_platform") != "generic")
+                and type(row.get("attempts")) is int
                 and 0 <= row["attempts"] < INGEST_MAX_RETRIES
-                and isinstance(row.get("retry_at"), (int, float))
-                and math.isfinite(row["retry_at"])
-                and isinstance(row.get("expires_at", now + INGEST_TTL), (int, float))
+                and valid_timestamp(row.get("retry_at"))
+                and valid_timestamp(row.get("expires_at", now + INGEST_TTL))
                 and row.get("expires_at", now + INGEST_TTL) > now
             ):
                 del pending[key]
@@ -797,10 +890,32 @@ class BotMixin:
             elif "expires_at" not in row:
                 row["expires_at"] = now + INGEST_TTL
                 self.ingest_outbox.mark_dirty()
-        while len(pending) > INGEST_CAPACITY:
-            del pending[next(iter(pending))]
+        if len(pending) > INGEST_CAPACITY:
+            oldest = sorted(pending, key=lambda key: pending[key]["expires_at"])
+            for key in oldest[:-INGEST_CAPACITY]:
+                del pending[key]
             self.ingest_outbox.mark_dirty()
         return pending
+
+    async def retry_ingest(self, payload):
+        try:
+            platform, kind, group_id = anchor(payload["source_group"])
+            user_id = payload["shared_by"]["user_id"]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return "done"
+        if kind != "group" or not isinstance(user_id, str) or not user_id:
+            return "done"
+        if not await self.target_in_scope(platform, group_id, user_id):
+            return "done"
+        if payload.get("origin_platform") == "generic":
+            allowed = await self.peer_allows(
+                "zeyr.better-search.can_fetch", platform=platform, group_id=group_id, user_id=user_id
+            )
+            if allowed is None:
+                return "retry"
+            if not allowed:
+                return "done"
+        return await self.ingest_outcome(payload)
 
     async def flush_ingest_outbox(self):
         now = time.time()
@@ -809,7 +924,7 @@ class BotMixin:
         for key, row in due[:INGEST_BATCH]:
             if pending.get(key) is not row:
                 continue
-            outcome = await self.ingest_outcome(row["payload"])
+            outcome = await self.retry_ingest(row["payload"])
             if pending.get(key) is not row:
                 continue
             del pending[key]
