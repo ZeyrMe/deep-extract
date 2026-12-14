@@ -125,6 +125,23 @@ async def test_download_link_does_not_consume_limit_before_valid_release():
     assert output and [target.url for target in targets] == [release]
 
 
+@pytest.mark.parametrize(
+    "invalid,valid",
+    [
+        ("https://x.com/test/status/42/download", "https://x.com/test/status/42"),
+        ("https://github.com//owner/repo", "https://github.com/owner/repo"),
+        ("https://www.douyin.com/video/42?modal_id=wrong", "https://www.douyin.com/video/42"),
+    ],
+)
+async def test_invalid_share_cannot_hide_valid_link_with_same_content_key(invalid, valid):
+    plugin = configured_hook(Config(bot={"enabled": True}, limits={"max_links": 1}))
+    assert detect_links(invalid)[0].doc_id == detect_links(valid)[0].doc_id
+    assert "modified_kwargs" in await plugin.passive_extract(inbound(f"{invalid} {valid} {valid}"))
+    await asyncio.gather(*plugin.jobs)
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert output and [target.url for target in targets] == [valid]
+
+
 @pytest.mark.parametrize("key", ["jumpUrl", "qqdocurl", "contentJumpUrl", "url"])
 async def test_only_structured_card_url_gets_the_context_limit_exception(key):
     plugin = configured_hook(Config(bot={"enabled": True, "max_share_context_chars": 0}))

@@ -109,22 +109,20 @@ class ExtractionService:
 
     def matches(self, value):
         kinds = self.kinds
-        allow_cv = self.sources.allow_cv and (kinds.bilibili_cv if kinds else True)
-        allow_bare_bv = kinds.bilibili_bare_bv if kinds else True
-        allow_bare_av = kinds.bilibili_bare_av if kinds else True
-        allow_floor = kinds.floor_anchor if kinds else True
-        return [
-            target
-            for target in detect_links(
-                value,
-                allow_cv=allow_cv,
-                allow_bare_bv=allow_bare_bv,
-                allow_bare_av=allow_bare_av,
-                allow_floor=allow_floor,
-            )
-            if (target.platform == "generic" and self.fetch_page)
-            or (target.platform in self.sources.enabled_platforms and supported(target, kinds=kinds))
-        ]
+
+        def enabled(target):
+            if target.platform == "generic":
+                return bool(self.fetch_page)
+            return target.platform in self.sources.enabled_platforms and supported(target, kinds)
+
+        return detect_links(
+            value,
+            allow_cv=self.sources.allow_cv and (not kinds or kinds.bilibili_cv),
+            allow_bare_bv=not kinds or kinds.bilibili_bare_bv,
+            allow_bare_av=not kinds or kinds.bilibili_bare_av,
+            allow_floor=not kinds or kinds.floor_anchor,
+            accept=enabled,
+        )
 
     async def resolve(self, target):
         if not is_short(target):

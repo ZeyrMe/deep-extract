@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -277,6 +278,7 @@ def detect_links(
     allow_bare_bv: bool = True,
     allow_bare_av: bool = True,
     allow_floor: bool = True,
+    accept: Callable[[LinkTarget], bool] | None = None,
 ) -> list[LinkTarget]:
     text = (text or "")[:24000]
     found = URL_RE.findall(text)
@@ -321,7 +323,10 @@ def detect_links(
         identity = content_identity(platform, canonical, floor)
         if identity in seen:
             continue
-        seen.add(identity)
         digest = "v2_" + hashlib.sha256(identity.encode()).hexdigest()[:24]
-        result.append(LinkTarget(platform, value, canonical, digest, floor))
+        target = LinkTarget(platform, value, canonical, digest, floor)
+        if accept is not None and not accept(target):
+            continue
+        seen.add(identity)
+        result.append(target)
     return result
