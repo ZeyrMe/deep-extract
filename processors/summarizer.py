@@ -10,6 +10,7 @@ from .language import effective_length, truncate_to_units
 
 SUMMARY_MAX_TOKENS = 4096
 TRANSLATE_MAX_TOKENS = 4096
+GENERATION_TIMEOUT_SECONDS = 45
 
 
 def outline(text):
@@ -21,7 +22,7 @@ def outline(text):
 
 async def transform(plugin, text, instruction, fallback, *, tokens=SUMMARY_MAX_TOKENS):
     try:
-        async with asyncio.timeout(45):
+        async with asyncio.timeout(GENERATION_TIMEOUT_SECONDS):
             result = await plugin.ctx.llm.generate(
                 [
                     {
@@ -32,6 +33,7 @@ async def transform(plugin, text, instruction, fallback, *, tokens=SUMMARY_MAX_T
                 ],
                 task_name="utils",
                 max_tokens=tokens,
+                rpc_timeout_ms=GENERATION_TIMEOUT_SECONDS * 1000,
             )
         content = str(result.get("response") or "").strip()
         return content[:8000] if content else fallback

@@ -2,6 +2,7 @@
 enabled = true
 show_advanced = false
 insights_enabled = false
+search_fallback = true
 
 [plugin]
 config_version = "0.1.0"

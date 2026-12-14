@@ -20,7 +20,11 @@
 
 接收方按来源、目标群配置和观察权限收录。日报使用分享者、来源群和原作者三个独立字段。同群主动见闻用归一化 URL 排除回流。跨群输出应采用现有观察群脱敏口径。RSS 处理可先探测并调用 `zeyr.deep-extract.extract` v1，读取成功响应的 `data.text`，失败时执行现有提取逻辑。
 
-当前工作区的麦麦见闻版本尚缺少接收口和 RSS 调用方。[见闻侧补丁](../integrations/mai-insights-v1.patch) 已针对当前工作区版本验证，可在见闻仓库使用 `git apply` 安装。安装后按需开启 `ingest_shared_links` 与 `enrich_with_deep_extract`。两个开关默认关闭。
+麦麦见闻已内置接收接口和 RSS 调用方。按需开启 `ingest_shared_links` 与 `enrich_with_deep_extract`，两个开关默认关闭。深读只为暂时的传输故障、宿主过载或超时排队。接口尚未注册时跳过新分享，已有记录继续退避，避免插件并行启动时丢失待发内容。见闻明确拒绝时立即移除记录。队列最多 512 条，每轮处理最多 20 条到期记录，每条最多重试 8 次，保留 24 小时。
+
+## 普通网页
+
+`search_fallback` 默认开启。深读将未识别平台的公开 URL 交给 `zeyr.better-search.fetch` v1，按 `next_offset` 读取后续正文，最多读取 20 页、合计 20 万字符。已知平台的禁用选项和失败结果始终保留。见闻通过 `extract(url, allow_search=false)` 查询平台内容，普通网页仍由见闻的 `enrich_with_search` 独立控制。
 
 ## 私有解析侧车
 

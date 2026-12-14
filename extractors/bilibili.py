@@ -266,7 +266,14 @@ async def extract(target, network, comments=5, *, sessdata="", ai_summary=True, 
                 allowed=lambda host: host == "api.bilibili.com",
             )
         ).json()
-        if result.get("code") != 0:
+        code = result.get("code")
+        if code in (-404, 62002):
+            raise SourceError("content_removed")
+        if code in (-403, 62004, 62012):
+            raise SourceError("content_unavailable")
+        if code == -101:
+            raise SourceError("login_required")
+        if code != 0:
             raise SourceError("bilibili_rejected")
         return result.get("data") or {}
 

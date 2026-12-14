@@ -65,7 +65,11 @@ async def xiaoheihe(target, network):
         raise
     link = (row.get("result") or row).get("link") or {}
     content = link.get("content") or []
-    text = "\n\n".join(item.get("text", "") for item in content if isinstance(item, dict))
+    text = "\n\n".join(
+        item["text"]
+        for item in content
+        if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip()
+    )
     if not text:
         if page:
             return page

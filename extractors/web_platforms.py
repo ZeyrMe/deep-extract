@@ -62,9 +62,9 @@ async def xiaohongshu(target, network):
             continue
         author = row.get("user") or {}
         media = [
-            MediaItem(image["urlDefault"] or image.get("urlPre") or "")
-            for image in row.get("imageList", [])
-            if isinstance(image, dict) and image.get("urlDefault")
+            MediaItem(url)
+            for image in row.get("imageList") or []
+            if isinstance(image, dict) and (url := image.get("urlDefault") or image.get("urlPre"))
         ]
         info = row.get("interactInfo") or {}
         timestamp = row.get("time")
@@ -130,19 +130,24 @@ async def douyin(target, network):
             if not row.get("images") and (url := first_url(video.get("play_addr") or video.get("playAddr"))):
                 media.append(MediaItem(url, "video"))
             stats = row.get("statistics") or {}
+
+            def count(key, alias):
+                value = stats.get(key)
+                return stats.get(alias) if value is None else value
+
             metadata = {
                 "social": True,
                 "content_kind": "gallery" if row.get("images") else "video",
-                "likes": stats.get("digg_count") or stats.get("diggCount"),
-                "replies": stats.get("comment_count") or stats.get("commentCount"),
+                "likes": count("digg_count", "diggCount"),
+                "replies": count("comment_count", "commentCount"),
             }
             avatar_url = first_url(author.get("avatar_thumb") or author.get("avatarThumb"))
             if avatar_url:
                 metadata["author_avatar"] = avatar_url
-            collect = stats.get("collect_count") or stats.get("collectCount")
+            collect = count("collect_count", "collectCount")
             if collect is not None:
                 metadata["favorite"] = collect
-            share = stats.get("share_count") or stats.get("shareCount")
+            share = count("share_count", "shareCount")
             if share is not None:
                 metadata["shares"] = share
             return document(

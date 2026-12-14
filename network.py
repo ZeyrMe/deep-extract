@@ -1,15 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import re
-import socket
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlsplit
-from urllib.request import getproxies_environment, proxy_bypass_environment
 
 import httpx
+
+from .public_network import pinned_request, pinned_url, public_proxy
 
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -91,50 +90,19 @@ class Payload:
             raise SourceError("invalid_json") from exc
 
 
-def public_host(host: str) -> None:
-    cleaned = host.rstrip(".").lower()
-    if (
-        "%" in cleaned
-        or cleaned == "localhost"
-        or cleaned.endswith((".localhost", ".local", ".internal", ".home", ".lan"))
-    ):
-        raise SourceError("address_denied")
-    try:
-        address = ipaddress.ip_address(cleaned)
-    except ValueError:
-        if "." not in cleaned:
-            raise SourceError("address_denied") from None
-        return
-    if (
-        not address.is_global
-        or address.is_multicast
-        or (getattr(address, "ipv4_mapped", None) and not address.ipv4_mapped.is_global)
-    ):
-        raise SourceError("address_denied")
-
-
 def select_proxy(url: str, proxy_mode: str, proxy_url: str) -> str | None:
-    if proxy_mode == "direct":
-        return None
     if proxy_mode == "proxy_url":
         return proxy_url or None
-    if proxy_mode != "env":
-        return None
-    parts = urlsplit(url)
-    proxies = getproxies_environment()
-    if proxy_bypass_environment(parts.netloc, proxies):
-        return None
-    proxy = proxies.get(parts.scheme) or proxies.get("all")
-    return f"http://{proxy}" if proxy and "://" not in proxy else proxy
+    return public_proxy(url) if proxy_mode == "env" else None
 
 
 async def public_address(host: str, port: int) -> str:
-    public_host(host)
-    records = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    addresses = [ipaddress.ip_address(record[4][0]) for record in records]
-    if not addresses or any(not address.is_global or address.is_multicast for address in addresses):
-        raise SourceError("address_denied")
-    return str(next((address for address in addresses if address.version == 4), addresses[0]))
+    authority = f"[{host}]" if ":" in host else host
+    try:
+        pinned, _, _ = await pinned_url(f"https://{authority}:{port}")
+    except ValueError as exc:
+        raise SourceError("address_denied") from exc
+    return urlsplit(pinned).hostname
 
 
 class Network:
@@ -197,20 +165,11 @@ class Network:
                     return Payload(str(current), b"", "")
                 await self.router.pace(platform)
                 proxy = None if private else select_proxy(str(current), self.proxy_mode, self.proxy_url)
-                if proxy:
-                    public_host(current.host)
-                    request_url = current
-                    extensions = {}
-                    client_cm = self._proxy_client(proxy)
-                else:
-                    address = current.host if private else await public_address(current.host, port)
-                    request_url = current.copy_with(host=address)
-                    extensions = {"sni_hostname": current.host}
-                    client_cm = self.client()
-                request_headers = {
-                    "User-Agent": user_agent,
-                    "Host": current.netloc.decode(),
-                }
+                address = current.host if private else await public_address(current.host, port)
+                request_url = current.copy_with(host=address)
+                request_headers, extensions = pinned_request(current.netloc.decode(), current.host, proxy)
+                client_cm = self._proxy_client(proxy) if proxy else self.client()
+                request_headers["User-Agent"] = user_agent
                 if current.netloc == original and current.scheme == httpx.URL(url).scheme:
                     request_headers.update(headers or {})
                 try:

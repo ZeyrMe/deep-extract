@@ -189,22 +189,32 @@ def article(
     ):
         raise SourceError("javascript_required")
 
-    def meta(*names):
+    def meta(*names, scope=soup):
         for name in names:
-            tag = soup.find("meta", attrs={"property": name}) or soup.find("meta", attrs={"name": name})
+            tag = scope.find("meta", attrs={"property": name}) or scope.find("meta", attrs={"name": name})
             if tag and tag.get("content"):
                 return str(tag["content"]).strip()
         return ""
 
+    scope = soup
+    if target.floor_target:
+        scope = soup.find(id=target.floor_target)
+        if scope is None and (
+            match := re.fullmatch(r"(comment-|post-|reply-|pid)([0-9]+)", target.floor_target)
+        ):
+            attribute = "data-comment-id" if match[1] == "comment-" else "data-pid"
+            scope = soup.find(attrs={attribute: match[2]})
+        if scope is None:
+            raise SourceError("floor_unavailable")
     node = soup.select_one(title_selectors) or soup.title
     title = meta("og:title") or (node.get_text(" ", strip=True) if node else "")
-    author_node = soup.select_one(author_selectors)
-    author = meta("author", "article:author") or (
+    author_node = scope.select_one(author_selectors)
+    author = meta("author", "article:author", scope=scope) or (
         author_node.get_text(" ", strip=True) if author_node else ""
     )
     avatar_url = ""
     if avatar_selectors:
-        avatar_node = soup.select_one(avatar_selectors)
+        avatar_node = scope.select_one(avatar_selectors)
         if avatar_node:
             img = avatar_node if avatar_node.name == "img" else avatar_node.select_one("img")
             if img:
@@ -212,17 +222,9 @@ def article(
                     img.get("data-src") or img.get("data-original") or img.get("src") or "",
                     response.url,
                 )
-    time = soup.select_one("time[datetime]")
-    published = meta("article:published_time") or (str(time["datetime"]) if time else "")
-    root = soup.select_one(selectors)
-    if target.floor_target:
-        root = soup.find(id=target.floor_target)
-        if root is None and target.floor_target.startswith(("comment-", "post-")):
-            number = target.floor_target.rsplit("-", 1)[-1]
-            if number.isascii() and number.isdigit():
-                root = soup.find(attrs={"data-comment-id": number}) or soup.find(attrs={"data-pid": number})
-        if root is None:
-            raise SourceError("floor_unavailable")
+    time = scope.select_one("time[datetime]")
+    published = meta("article:published_time", scope=scope) or (str(time["datetime"]) if time else "")
+    root = scope.select_one(selectors) or (scope if target.floor_target else None)
     blocks, media = blocks_for(root, response.url)
     text = "\n\n".join(block.text for block in blocks if block.text)
     description = meta("og:description", "description") if og and not target.floor_target else ""

@@ -102,7 +102,7 @@ async def test_network_pins_public_address_and_drops_auth_after_redirect(monkeyp
             return httpx.Response(302, headers={"location": "https://backup.example/item"})
         return httpx.Response(200, content=b"ok")
 
-    network = Network(RequestRouter(interval_seconds=0))
+    network = Network(RequestRouter(interval_seconds=0), proxy_mode="direct")
     monkeypatch.setattr("deep_extract.network.public_address", resolve)
     monkeypatch.setattr(network, "client", lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)))
     await network.fetch(platform, "https://origin.example/item", headers={"Authorization": "fixture"})
@@ -155,6 +155,10 @@ def test_network_options_validates_proxy_url():
 @pytest.mark.asyncio
 async def test_network_fetch_routes_via_proxy_and_blocks_private_host(monkeypatch):
     requests = []
+    monkeypatch.setattr(
+        "deep_extract.public_network.socket.getaddrinfo",
+        lambda *args, **kwargs: [(None, None, None, None, ("93.184.216.34", 443))],
+    )
 
     def handler(request):
         requests.append(request)
@@ -170,7 +174,11 @@ async def test_network_fetch_routes_via_proxy_and_blocks_private_host(monkeypatc
     )
     payload = await network.fetch("x_twitter", "https://api.fxtwitter.com/jack/status/20")
     assert payload.body == b"proxied-ok"
-    assert requests[0].url.host == "api.fxtwitter.com"
+    assert requests[0].url.host == "93.184.216.34"
+    assert requests[0].headers["Host"] == "api.fxtwitter.com"
+    tunnel = {}
+    await requests[0].extensions["trace"]("proxy.start_tls.started", tunnel)
+    assert tunnel["server_hostname"] == "api.fxtwitter.com"
     with pytest.raises(SourceError, match="address_denied"):
         await network.fetch("x_twitter", "https://localhost/status/1")
 
@@ -337,6 +345,7 @@ async def test_summarizer_uses_4096_tokens_and_injects_repo_context(tmp_path):
     assert is_ai is True
     assert "测试的项目摘要" in summary_text
     assert llm_calls[0][1]["max_tokens"] == SUMMARY_MAX_TOKENS == 4096
+    assert llm_calls[0][1]["rpc_timeout_ms"] == 45000
     assert github.read_repo_cache(cache, "owner", "repo", "summary") == summary_text
 
     pr_doc = NormalizedDoc(

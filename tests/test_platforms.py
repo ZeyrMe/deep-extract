@@ -1,12 +1,13 @@
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import quote
 
 import pytest
 from deep_extract.cache_store import CacheStore
 from deep_extract.config_models import Config
 from deep_extract.detection import detect_links, weibo_mid
-from deep_extract.extractors import bilibili, external, github, web_platforms, weibo, x_twitter
+from deep_extract.extractors import bilibili, external, generic, github, web_platforms, weibo, x_twitter
 from deep_extract.network import Payload, SourceError, public_url
 from deep_extract.plugin import Plugin
 from deep_extract.processors.language import language
@@ -78,7 +79,9 @@ def test_token_is_preserved_in_fetch_target_but_redacted_publicly():
 @pytest.mark.asyncio
 async def test_xiaohongshu_state_preserves_upstream_token():
     target = detect_links("https://www.xiaohongshu.com/explore/abc?xsec_token=sample")[0]
-    state = json.dumps({"note": {"noteId": "abc", "title": "A note", "desc": "Public content"}})
+    note = {"noteId": "abc", "title": "A note", "desc": "Public content"}
+    note["imageList"] = [{"urlPre": "https://media.example/preview.png"}]
+    state = json.dumps({"note": note})
     network = SimpleNamespace(
         fetch=AsyncMock(
             return_value=Payload(
@@ -89,7 +92,101 @@ async def test_xiaohongshu_state_preserves_upstream_token():
     doc = await web_platforms.xiaohongshu(target, network)
     assert network.fetch.call_args.args[1].endswith("xsec_token=sample")
     assert doc.text == "Public content"
+    assert [item.url for item in doc.media] == ["https://media.example/preview.png"]
     assert "xsec_token" not in doc.url
+
+
+@pytest.mark.asyncio
+async def test_xiaoheihe_partial_share_uses_structured_content():
+    target = detect_links("https://www.xiaoheihe.cn/app/bbs/link/12")[0]
+    page = Payload(target.url, b'<meta property="og:description" content="partial">', "text/html")
+    link = {
+        "title": "Post",
+        "user": {"username": "Author"},
+        "content": [{"text": "Full body"}, {"text": None, "image_url": "https://media.example/photo.png"}],
+    }
+    data = Payload(target.url, json.dumps({"result": {"link": link}}).encode(), "application/json")
+    network = SimpleNamespace(fetch=AsyncMock(side_effect=[page, data]))
+    doc = await generic.xiaoheihe(target, network)
+    assert (doc.title, doc.author, doc.text) == ("Post", "Author", "Full body")
+    assert doc.metadata["content_kind"] == "gallery"
+    assert doc.media[0].url == "https://media.example/photo.png"
+
+
+@pytest.mark.asyncio
+async def test_douyin_encoded_state_selects_target_and_keeps_zero_counts():
+    target = detect_links("https://www.douyin.com/?modal_id=42")[0]
+    item = {
+        "aweme_id": 42,
+        "desc": "Requested video",
+        "video": {
+            "cover": {"urlList": ["https://media.example/cover.jpg"]},
+            "playAddr": {"url_list": ["https://media.example/video.mp4"]},
+        },
+        "statistics": {"digg_count": 0, "commentCount": 3, "collect_count": 0, "share_count": 0},
+    }
+    encoded = quote(json.dumps([item, {"aweme_id": 43, "desc": "Other video"}]))
+    payload = Payload(target.url, f'<script id="RENDER_DATA">{encoded}</script>'.encode(), "text/html")
+    doc = await web_platforms.douyin(target, SimpleNamespace(fetch=AsyncMock(return_value=payload)))
+    assert doc.text == "Requested video"
+    assert [media.kind for media in doc.media] == ["image", "video"]
+    assert [doc.metadata[key] for key in ("likes", "replies", "favorite", "shares")] == [0, 3, 0, 0]
+
+
+@pytest.mark.asyncio
+async def test_zhihu_column_uses_mirror_and_keeps_original_link():
+    target = detect_links("https://zhuanlan.zhihu.com/p/123")[0]
+    mirror = "https://zhuanlan.fxzhihu.com/p/123?redirect=false"
+    body = b'<span class="AuthorInfo-badgeText">Bio</span><div class="Post-RichTextContainer">Body</div>'
+    network = SimpleNamespace(fetch=AsyncMock(return_value=Payload(mirror, body, "text/html")))
+    doc = await web_platforms.zhihu(target, network, "fxzhihu")
+    assert network.fetch.await_args.args == ("zhihu", mirror)
+    assert (doc.url, doc.text) == (target.url, "Body")
+    assert (doc.metadata["zhihu_kind"], doc.metadata["author_bio"]) == ("column", "Bio")
+
+
+@pytest.mark.asyncio
+async def test_nga_selects_exact_reply_from_wrapped_json():
+    url = "https://bbs.nga.cn/read.php?tid=1&pid="
+    replies = {"0": {"pid": 1, "content": "Opening"}, "1": {"pid": 42, "content": "<b>Reply</b>", "lou": 1}}
+    data = {"__T": {"subject": "Topic"}, "__R": replies}
+    body = ("window.data=" + json.dumps({"data": data}) + ";").encode()
+    network = SimpleNamespace(fetch=AsyncMock(return_value=Payload(url + "42", body, "text/javascript")))
+    doc = await web_platforms.nga(detect_links(url + "42")[0], network)
+    assert "__output=11" in network.fetch.await_args.args[1]
+    assert (doc.title, doc.text, doc.metadata["floor"]) == ("Topic", "Reply", "1")
+    with pytest.raises(SourceError, match="floor_unavailable"):
+        await web_platforms.nga(detect_links(url + "43")[0], network)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "extract,url,attribute,content_class",
+    [
+        (web_platforms.tieba, "https://tieba.baidu.com/p/12?pid=", "data-pid", "d_post_content"),
+        (
+            web_platforms.douban,
+            "https://www.douban.com/group/topic/12?comment_id=",
+            "data-comment-id",
+            "rich-content",
+        ),
+    ],
+)
+async def test_forum_reply_scopes_text_and_attribution_to_requested_floor(
+    extract, url, attribute, content_class
+):
+    body = (
+        '<meta name="author" content="Original"><main>Opening</main>'
+        '<time datetime="yesterday"></time><div class="avatar"><img src="/original.png"></div>'
+        f'<div {attribute}="42"><span class="author">Responder</span>'
+        f'<div class="{content_class}">Reply</div></div>'
+    ).encode()
+    network = SimpleNamespace(fetch=AsyncMock(return_value=Payload(url + "42", body, "text/html")))
+    doc = await extract(detect_links(url + "42")[0], network)
+    assert (doc.author, doc.text, doc.published_at) == ("Responder", "Reply", "")
+    assert "author_avatar" not in doc.metadata
+    with pytest.raises(SourceError, match="floor_unavailable"):
+        await extract(detect_links(url + "43")[0], network)
 
 
 @pytest.mark.asyncio

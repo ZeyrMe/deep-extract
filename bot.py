@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import math
 import re
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
@@ -18,12 +20,26 @@ from .processors.summarizer import summarize_result, translate_text
 from .renderer.paginator import CardBlock
 from .renderer.render import render_cards
 from .renderer.templates import format_duration, resolve_content_kind
-from .runtime import confirmed_api, optional_api, service_output
+from .runtime import PeerRejected, confirmed_api, optional_api, service_output
 
 CONTINUE = {"action": "continue"}
 ABORT = {"action": "abort"}
 NO_HISTORY = {"storage_message": False, "sync_to_maisaka_history": False, "return_details": True}
 CARD_BODY_TRUNCATE_UNITS = 1200
+INGEST_MAX_RETRIES = 8
+INGEST_CAPACITY = 512
+INGEST_BATCH = 20
+INGEST_TTL = 24 * 3600
+RETRYABLE_RPC_CODES = {
+    "E_UNKNOWN",
+    "E_TIMEOUT",
+    "E_BACK_PRESSURE",
+    "E_HOST_OVERLOADED",
+    "E_PLUGIN_CRASHED",
+    "E_PLUGIN_NOT_FOUND",
+    "E_RELOAD_IN_PROGRESS",
+    "E_SHUTTING_DOWN",
+}
 
 
 def _est_visual_lines(line: str) -> int:
@@ -236,7 +252,7 @@ class BotMixin:
         text, only_share = share_message(message, max_context_chars=self.config.bot.max_share_context_chars)
         if text.lstrip().startswith(("/", "！", "!")):
             return CONTINUE
-        targets = self.service.matches(text)[: self.config.limits.max_links]
+        targets = self.service.matches(text)
         capacity = self.config.limits.max_parallel * 2
         if (
             not targets
@@ -246,6 +262,17 @@ class BotMixin:
             or not await self.in_scope(message)
         ):
             return CONTINUE
+        if any(target.platform == "generic" for target in targets[: self.config.limits.max_links]):
+            try:
+                async with asyncio.timeout(0.4):
+                    available = await self.ctx.api.get("zeyr.better-search.fetch", version="1")
+            except Exception:
+                available = False
+            if not available:
+                targets = [target for target in targets if target.platform != "generic"]
+                if not targets:
+                    return CONTINUE
+        targets = targets[: self.config.limits.max_links]
         allowed_bot = set(self.config.bot.enabled_platforms)
         bot_targets = [target for target in targets if not allowed_bot or target.platform in allowed_bot]
         output = self.config.bot.enabled and only_share and bool(bot_targets)
@@ -714,30 +741,81 @@ class BotMixin:
             shared_at=shared_at,
         )
         key = f"{chat.anchor}:{doc.doc_id}:{chat.user_id}"
+        outcome = await self.ingest_outcome(payload)
+        if self.ingest_outbox is None or outcome == "absent":
+            return
+        pending = self.ingest_outbox.data.setdefault("pending", {})
+        if outcome == "retry":
+            now = time.time()
+            previous = self.prune_ingest_outbox(now).get(key, {})
+            pending[key] = {
+                "attempts": 0,
+                "retry_at": now + 60,
+                "expires_at": now + INGEST_TTL,
+                **previous,
+                "payload": payload,
+            }
+            self.prune_ingest_outbox(now)
+        elif pending.pop(key, None) is None:
+            return
         try:
-            await confirmed_api(self.ctx, "zeyr.mai-insights.ingest_shared_link", **payload)
-        except Exception:
-            if getattr(self, "ingest_outbox", None) is not None:
-                pending = self.ingest_outbox.data.setdefault("pending", {})
-                pending[key] = {"payload": payload, "attempts": 0, "retry_at": 0}
-                await self.ingest_outbox.commit()
+            await self.ingest_outbox.commit()
+        except OSError:
+            self.ctx.logger.warning("见闻待发记录暂时无法写盘，下轮重试")
+
+    async def ingest_outcome(self, payload):
+        try:
+            response = await confirmed_api(self.ctx, "zeyr.mai-insights.ingest_shared_link", **payload)
+            return "absent" if response is None else "done"
+        except (PeerRejected, PermissionError):
+            return "done"
+        except (OSError, RuntimeError):
+            return "retry"
+        except Exception as exc:
+            if getattr(exc, "code", None) in RETRYABLE_RPC_CODES:
+                return "retry"
+            self.ctx.logger.warning("见闻投递已跳过，原因 %s", type(exc).__name__)
+            return "done"
+
+    def prune_ingest_outbox(self, now):
+        pending = self.ingest_outbox.data.setdefault("pending", {})
+        for key, row in list(pending.items()):
+            if not (
+                self.config.enabled
+                and self.config.insights_enabled
+                and isinstance(row, dict)
+                and isinstance(row.get("payload"), dict)
+                and isinstance(row.get("attempts"), int)
+                and 0 <= row["attempts"] < INGEST_MAX_RETRIES
+                and isinstance(row.get("retry_at"), (int, float))
+                and math.isfinite(row["retry_at"])
+                and isinstance(row.get("expires_at", now + INGEST_TTL), (int, float))
+                and row.get("expires_at", now + INGEST_TTL) > now
+            ):
+                del pending[key]
+                self.ingest_outbox.mark_dirty()
+            elif "expires_at" not in row:
+                row["expires_at"] = now + INGEST_TTL
+                self.ingest_outbox.mark_dirty()
+        while len(pending) > INGEST_CAPACITY:
+            del pending[next(iter(pending))]
+            self.ingest_outbox.mark_dirty()
+        return pending
 
     async def flush_ingest_outbox(self):
-        import time
-
-        pending = self.ingest_outbox.data.setdefault("pending", {})
-        for key, row in list(pending.items())[:20]:
-            if row["retry_at"] > time.time() or row["attempts"] >= 8:
+        now = time.time()
+        pending = self.prune_ingest_outbox(now)
+        due = [(key, row) for key, row in pending.items() if row["retry_at"] <= now]
+        for key, row in due[:INGEST_BATCH]:
+            if pending.get(key) is not row:
                 continue
-            try:
-                result = await confirmed_api(
-                    self.ctx, "zeyr.mai-insights.ingest_shared_link", **row["payload"]
-                )
-                if result is None:
-                    continue
-                pending.pop(key, None)
-            except Exception:
-                row["attempts"] += 1
+            outcome = await self.ingest_outcome(row["payload"])
+            if pending.get(key) is not row:
+                continue
+            del pending[key]
+            row["attempts"] += 1
+            if outcome != "done" and row["attempts"] < INGEST_MAX_RETRIES:
                 row["retry_at"] = time.time() + min(3600, 30 * 2 ** row["attempts"])
+                pending[key] = row
             self.ingest_outbox.mark_dirty()
         await self.ingest_outbox.flush()

@@ -97,7 +97,7 @@ def is_short(target):
 
 
 class ExtractionService:
-    def __init__(self, sources, limits, router, network, cache, kinds=None, logger=None):
+    def __init__(self, sources, limits, router, network, cache, kinds=None, logger=None, fetch_page=None):
         self.sources = sources
         self.limits = limits
         self.router = router
@@ -108,6 +108,7 @@ class ExtractionService:
         self.pending: dict[str, asyncio.Task] = {}
         self.diagnostics: OrderedDict[str, tuple] = OrderedDict()
         self.logger = logger
+        self.fetch_page = fetch_page
         self.closed = False
 
     def matches(self, value):
@@ -125,7 +126,8 @@ class ExtractionService:
                 allow_bare_av=allow_bare_av,
                 allow_floor=allow_floor,
             )
-            if target.platform in self.sources.enabled_platforms and supported(target, kinds=kinds)
+            if (target.platform == "generic" and self.fetch_page)
+            or (target.platform in self.sources.enabled_platforms and supported(target, kinds=kinds))
         ]
 
     async def resolve(self, target):
@@ -161,7 +163,9 @@ class ExtractionService:
     async def get(self, target, *, resolved=False):
         if self.closed:
             raise SourceError("plugin_disabled")
-        if target.platform not in self.sources.enabled_platforms:
+        if target.platform not in self.sources.enabled_platforms and not (
+            target.platform == "generic" and self.fetch_page
+        ):
             raise SourceError("platform_disabled")
         async with asyncio.timeout(self.limits.timeout_seconds * 3):
             if not resolved:
@@ -220,7 +224,9 @@ class ExtractionService:
             sources.external_url,
             os.environ.get(sources.external_token_env, ""),
         )
-        if platform == "github":
+        if platform == "generic" and self.fetch_page:
+            yield "better-search", partial(self.fetch_page, target)
+        elif platform == "github":
             token = os.environ.get(sources.github_token_env, "")
             for source in sources.github_sources:
                 yield (

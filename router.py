@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import time
 from collections import OrderedDict, defaultdict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 
 
 @dataclass(slots=True)
@@ -81,6 +83,24 @@ class RequestRouter:
         self._sessions.move_to_end(session)
         while len(self._sessions) > 2048:
             self._sessions.popitem(last=False)
+
+    def open_circuits(self):
+        now = time.monotonic()
+        rows = []
+        for name, circuit in self._circuits.items():
+            if circuit.open_until <= now:
+                continue
+            platform, _, source = name.partition(":")
+            if "://" in source:
+                source = urlsplit(source).hostname or "configured_source"
+            rows.append(
+                {
+                    "source": f"{platform}:{source}",
+                    "failures": circuit.failures,
+                    "remaining_seconds": math.ceil(circuit.open_until - now),
+                }
+            )
+        return rows
 
     async def run[Result](self, source: str, operation: Callable[[], Awaitable[Result]]) -> Result:
         async with self._source_locks[source]:

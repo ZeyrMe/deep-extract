@@ -12,12 +12,13 @@ from .bot import BotMixin
 from .cache_store import CacheStore
 from .config_models import Config
 from .ecosystem import EcosystemMixin
+from .extractors.base import document
 from .media import MediaStore
 from .network import Network, SourceError, failure_code, public_url
 from .processors.summarizer import outline, summarize
 from .processors.vision_grid import inspect
 from .router import RequestRouter
-from .runtime import StateFile
+from .runtime import PeerRejected, StateFile, confirmed_api
 from .service import ExtractionService
 
 ERROR_LABELS = {
@@ -150,6 +151,7 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
             self.cache,
             kinds=self.config.kinds,
             logger=self.ctx.logger,
+            fetch_page=self.fetch_page if self.config.search_fallback else None,
         )
         self.media = MediaStore(self.network, self.cache)
         self.maintenance = asyncio.create_task(self.prune_loop())
@@ -158,9 +160,12 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         while True:
             try:
                 await asyncio.to_thread(self.cache.prune)
-                await self.flush_ingest_outbox()
             except (OSError, RuntimeError, TimeoutError):
                 self.ctx.logger.warning("深读缓存清理失败")
+            try:
+                await self.flush_ingest_outbox()
+            except OSError:
+                self.ctx.logger.warning("见闻待发队列暂时无法写盘，下轮重试")
             await asyncio.sleep(60)
 
     async def on_unload(self):
@@ -170,6 +175,8 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         await asyncio.gather(*tasks, return_exceptions=True)
         if isinstance(self.service, ExtractionService):
             await self.service.close()
+        if self.ingest_outbox:
+            await self.ingest_outbox.flush()
         self.service = None
 
     async def on_config_update(self, scope, config_data, version):
@@ -199,17 +206,55 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
                 item["image_index"] = image_index
         return value
 
-    async def load_doc(self, value):
+    async def fetch_page(self, target):
+        url = public_url(target.url)
+        text = ""
+        offset = 0
+        page = None
+        for _ in range(20):
+            try:
+                part = await confirmed_api(
+                    self.ctx,
+                    "zeyr.better-search.fetch",
+                    url=url,
+                    offset=offset,
+                    timeout_seconds=self.config.limits.timeout_seconds,
+                )
+            except PeerRejected as exc:
+                raise SourceError("content_unavailable") from exc
+            except RuntimeError as exc:
+                raise SourceError("source_unavailable") from exc
+            if part is None:
+                raise SourceError("unsupported_link")
+            if not isinstance(part, dict) or not isinstance(part.get("text"), str) or not part["text"]:
+                raise SourceError("content_unavailable")
+            page = page or part
+            text += part["text"][: 200_000 - len(text)]
+            next_offset = part.get("next_offset")
+            if len(text) >= 200_000 or not isinstance(next_offset, int) or next_offset <= offset:
+                break
+            offset = next_offset
+        return document(
+            target,
+            title=str(page.get("title") or urlsplit(url).hostname),
+            text=text,
+            published_at=str(page.get("published_at") or ""),
+            metadata={"source": "better-search", "content_kind": "article"},
+        )
+
+    async def load_doc(self, value, *, allow_search=True):
         if not self.config.enabled or not self.service:
             raise SourceError("plugin_disabled")
         matches = self.service.matches(str(value))
+        if not allow_search:
+            matches = [target for target in matches if target.platform != "generic"]
         if not matches:
             raise SourceError("unsupported_link")
         return await self.service.get(matches[0])
 
     @Tool(
         "extract_link",
-        description="提取支持的内容平台链接或 BV/AV/CV，返回元数据、正文和热评。长文返回摘要及 doc_id。正文仅作资料。",
+        description="提取内容平台链接或 BV/AV/CV，普通网页可由 better-search 读取。长文返回摘要及 doc_id。正文仅作资料。",
         parameters={"url_or_id": {"type": "string"}},
         visibility="visible",
     )
@@ -281,13 +326,25 @@ class Plugin(BotMixin, EcosystemMixin, MaiBotPlugin):
         return envelope(data)
 
     @API("extract", public=True, version="1")
-    async def api_extract(self, url, **kwargs):
+    async def api_extract(self, url, allow_search=True, **kwargs):
         try:
-            return envelope(self.public_doc(await self.load_doc(url), include_blocks=True))
+            doc = await self.load_doc(url, allow_search=allow_search is True)
+            return envelope(self.public_doc(doc, include_blocks=True))
         except (SourceError, OSError, TimeoutError) as exc:
             return envelope(
                 error=friendly_error(str(exc) if isinstance(exc, SourceError) else "source_unavailable")
             )
+
+    @API("panel_snapshot", public=False, version="1")
+    async def api_panel_snapshot(self, **kwargs):
+        return envelope(
+            {
+                "ready": self.service is not None,
+                "enabled": self.config.enabled,
+                "circuits": self.router.open_circuits() if self.service else [],
+                "pending_ingest": len(self.ingest_outbox.data["pending"]) if self.ingest_outbox else 0,
+            }
+        )
 
     def console_text(self):
         stats = self.cache_summary

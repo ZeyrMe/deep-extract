@@ -723,6 +723,11 @@ class Config(PluginConfigBase):
             "hint": "需同时在「麦麦见闻」里打开接收群分享开关；跨群分享会自动隐去来源群与分享人。",
         },
     )
+    search_fallback: bool = Field(
+        True,
+        description="遇到未识别的普通网页时，交给已安装的 better-search 读取正文。",
+        json_schema_extra={"label": "普通网页兜底", "hint": "不会覆盖已关闭的平台或内容类型。"},
+    )
     bot: BotOptions = Field(default_factory=BotOptions)
     platforms: PlatformToggles = Field(default_factory=PlatformToggles)
     sources: Sources = Field(default_factory=Sources)
