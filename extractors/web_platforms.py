@@ -103,10 +103,17 @@ async def xiaohongshu(target, network):
     return doc
 
 
+def douyin_id(parts):
+    modal = dict(parse_qsl(parts.query)).get("modal_id")
+    if modal:
+        return modal if modal.isascii() and modal.isdigit() else None
+    match = re.fullmatch(r"/(?:share/)?(?:video|note)/([0-9]+)", parts.path)
+    return match[1] if match else None
+
+
 async def douyin(target, network):
-    parts = urlsplit(target.url)
-    identity = dict(parse_qsl(parts.query)).get("modal_id") or parts.path.rsplit("/", 1)[-1]
-    if not identity.isascii() or not identity.isdigit():
+    identity = douyin_id(urlsplit(target.url))
+    if not identity:
         raise SourceError("unsupported_douyin_path")
     response = await fetch_page(target, network)
     soup = soup_for(response.body)

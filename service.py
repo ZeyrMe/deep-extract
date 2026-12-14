@@ -7,7 +7,7 @@ from collections import OrderedDict
 from functools import partial
 from urllib.parse import urlsplit
 
-from .detection import detect_links, identify_platform, weibo_article_id
+from .detection import detect_links, identify_platform, video_aid, weibo_article_id
 from .extractors import bilibili, coolapk, external, github, web_platforms, wechat, weibo, x_twitter
 from .extractors.generic import xiaoheihe
 from .network import SourceError, failure_code, public_url
@@ -23,72 +23,68 @@ SHORT_HOSTS = {
     "www.xiaoheihe.cn",
 }
 PATHS = {
-    "bilibili": r"/(?:video/[^/]+|read/(?:cv[0-9]+|mobile)|opus/[0-9]+|bangumi/play/(?:ep|ss)[0-9]+|[0-9]+)(?:/|$)",
-    "github": r"/[^/]+/[^/]+(?:/(?:issues|pulls?|releases)(?:/.*)?|/blob/[^/]+/.+|/tree/.+/README[^/]*|)$",
-    "x_twitter": r"/[^/]+/status/[0-9]+(?:/|$)",
-    "wechat": r"/s(?:/|$)",
+    "wechat": r"/s/[^/]+$",
     "coolapk": r"/feed/[0-9]+$",
     "xiaoheihe": r"/(?:a/[^/]+|.*(?:/link/|/web/share)[^/]*)$",
     "xiaohongshu": r"/(?:explore|discovery/item|user/profile)/[^/]+",
-    "weibo": r"/(?:status/[^/]+|detail/[^/]+|[0-9]+/[^/]+|ttarticle(?:/|$))",
-    "douyin": r"/(?:video|note|share/video|share/note)/[0-9]+",
-    "zhihu": r"/(?:question|answer|p|pin)/[0-9]+",
-    "nga": r"/(?:read\.php|tucao\.php)",
-    "tieba": r"/p/[0-9]+",
-    "douban": r"/(?:group/topic/[0-9]+|subject/[0-9]+|review/[0-9]+|note/[0-9]+)",
+    "weibo": r"/(?:status|detail|[0-9]+)/[A-Za-z0-9]+$",
+    "zhihu": r"/(?:question|answer|p|pin)/[0-9]+(?:/|$)",
+    "nga": r"/(?:read|tucao)\.php$",
+    "tieba": r"/p/[0-9]+$",
+    "douban": r"/(?:group/topic|subject|review|note)/[0-9]+(?:/|$)",
 }
 
 
-def _kind_allowed(target, kinds) -> bool:
-    if kinds is None:
-        return True
-    parts = urlsplit(target.url)
-    host = (parts.hostname or "").lower()
+def _bilibili_supported(parts, kinds):
     path = parts.path
-    if target.platform == "bilibili":
-        if host in {"b23.tv", "bili2233.cn"}:
-            return any(
-                (
-                    kinds.bilibili_video,
-                    kinds.bilibili_cv,
-                    kinds.bilibili_dynamic,
-                    kinds.bilibili_bangumi,
-                )
-            )
-        if path.startswith("/video/"):
-            return kinds.bilibili_video
-        if path.startswith("/read/"):
-            return kinds.bilibili_cv
-        if path.startswith("/bangumi/"):
-            return kinds.bilibili_bangumi
-        if path.startswith("/opus/") or host == "t.bilibili.com" or re.fullmatch(r"/[0-9]+/?", path):
-            return kinds.bilibili_dynamic
-    if target.platform == "github":
-        route = [item for item in path.strip("/").split("/")[2:] if item]
-        if not route or route[0] in {"blob", "tree"}:
-            return kinds.github_repo
-        if route[0] in {"issues", "pulls", "pull", "releases"} and len(route) == 1:
-            return kinds.github_list
-        if route[0] == "releases":
-            return kinds.github_release
-        if route[0] in {"issues", "pull"}:
-            if target.floor_target and not kinds.github_floor:
-                return False
-            return kinds.github_issue_pr
-    return True
+    if parts.hostname in {"b23.tv", "bili2233.cn"}:
+        return path != "/" and (
+            not kinds
+            or kinds.bilibili_video
+            or kinds.bilibili_cv
+            or kinds.bilibili_dynamic
+            or kinds.bilibili_bangumi
+        )
+    if path.startswith("/video/"):
+        return bool(video_aid(path.removeprefix("/video/"))) and (not kinds or kinds.bilibili_video)
+    if re.fullmatch(r"/read/cv[0-9]+", path) or (
+        path == "/read/mobile" and re.search(r"(?:^|&)id=[0-9]+(?:&|$)", parts.query)
+    ):
+        return not kinds or kinds.bilibili_cv
+    if re.fullmatch(r"/bangumi/play/(?:ep|ss)[0-9]+", path):
+        return not kinds or kinds.bilibili_bangumi
+    return bool(re.fullmatch(r"/(?:opus/)?[0-9]+", path)) and (not kinds or kinds.bilibili_dynamic)
 
 
 def supported(target, kinds=None):
     parts = urlsplit(target.url)
-    if parts.hostname == "card.weibo.com":
+    if target.platform == "github":
+        kind = github.route_kind(parts.path.removeprefix("/").rstrip("/").split("/"), target.floor_target)
+        if not kind or not kinds:
+            return bool(kind)
+        if kind in {"repo", "file"}:
+            return kinds.github_repo
+        if kind == "list":
+            return kinds.github_list
+        if kind == "release":
+            return kinds.github_release
+        return kinds.github_issue_pr and (not target.floor_target or kinds.github_floor)
+    if target.platform == "bilibili":
+        return _bilibili_supported(parts, kinds)
+    if parts.hostname in SHORT_HOSTS and target.platform != "xiaoheihe":
+        return parts.path != "/"
+    if target.platform == "x_twitter":
+        return bool(x_twitter.STATUS_PATH.fullmatch(parts.path))
+    if target.platform == "douyin":
+        return bool(web_platforms.douyin_id(parts))
+    if parts.hostname == "card.weibo.com" or (
+        target.platform == "weibo" and parts.path == "/ttarticle/p/show"
+    ):
         return bool(weibo_article_id(target.url))
-    if parts.path != "/" and parts.hostname in SHORT_HOSTS and target.platform != "xiaoheihe":
-        return _kind_allowed(target, kinds)
+    if target.platform == "wechat" and parts.path == "/s":
+        return bool(parts.query)
     pattern = PATHS.get(target.platform)
-    matched = bool(pattern and re.match(pattern, parts.path, re.I)) or (
-        target.platform == "douyin" and bool(re.search(r"(?:^|&)modal_id=[0-9]+(?:&|$)", parts.query))
-    )
-    return matched and _kind_allowed(target, kinds)
+    return bool(pattern and re.match(pattern, parts.path))
 
 
 def is_short(target):

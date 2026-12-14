@@ -9,6 +9,7 @@ from ..network import SourceError
 from .base import document
 
 PROBE = "/jack/status/20"
+STATUS_PATH = re.compile(r"/([A-Za-z0-9_]+)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?")
 
 
 def tweet_fields(row, depth=0, *, include_quote=True):
@@ -73,7 +74,7 @@ def tweet_fields(row, depth=0, *, include_quote=True):
 
 async def extract(target, network, source, *, include_quote=True):
     path = urlsplit(target.url).path
-    match = re.fullmatch(r"/([A-Za-z0-9_]+)/status/([0-9]+)(?:/(?:photo|video)/[0-9]+)?", path)
+    match = STATUS_PATH.fullmatch(path)
     if not match:
         raise SourceError("unsupported_x_path")
     host = "api.fxtwitter.com" if source == "fxtwitter" else "api.vxtwitter.com"

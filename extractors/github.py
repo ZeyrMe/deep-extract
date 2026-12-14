@@ -139,11 +139,40 @@ def _parse_line_anchor(fragment: str) -> tuple[int, int] | None:
     return start, end
 
 
-async def extract(target, network, base="https://api.github.com", token="", comments=5, cache=None):
-    parts = urlsplit(target.url).path.strip("/").split("/")
-    if len(parts) < 2 or any(
-        not re.fullmatch(r"[A-Za-z0-9_.-]+", item) or item in {".", ".."} for item in parts[:2]
+def route_kind(parts, floor_target=""):
+    if len(parts) < 2 or any(item in {"", ".", ".."} for item in parts):
+        return None
+    if not all(re.fullmatch(r"[A-Za-z0-9_.-]+", item) for item in parts[:2]) or parts[1] == ".git":
+        return None
+    route = parts[2:]
+    if not route:
+        return "repo"
+    if route[0] in {"blob", "tree"} and len(route) >= 3:
+        if route[-1].lower().startswith("readme"):
+            return "repo"
+        return "file" if route[0] == "blob" else None
+    if len(route) == 1 and route[0] in {"issues", "pulls", "pull", "releases"}:
+        return "list"
+    if route == ["releases", "latest"] or (route[:2] == ["releases", "tag"] and len(route) >= 3):
+        return "release"
+    if len(route) < 2 or not re.fullmatch(r"[0-9]+", route[1]) or not route[1].strip("0"):
+        return None
+    if floor_target and not re.fullmatch(r"issuecomment-[0-9]+", floor_target):
+        return None
+    if route[0] == "issues" and len(route) == 2:
+        return "issue"
+    if route[0] == "pull" and (
+        len(route) == 2
+        or re.fullmatch(r"checks|changes|(?:commits|files)(?:/[a-fA-F0-9]+)?", "/".join(route[2:]))
     ):
+        return "pr"
+    return None
+
+
+async def extract(target, network, base="https://api.github.com", token="", comments=5, cache=None):
+    parts = urlsplit(target.url).path.removeprefix("/").rstrip("/").split("/")
+    kind = route_kind(parts, target.floor_target)
+    if not kind:
         raise SourceError("unsupported_github_path")
     owner, repo = parts[:2]
     repo = repo.removesuffix(".git")
@@ -171,6 +200,7 @@ async def extract(target, network, base="https://api.github.com", token="", comm
     repo_desc = (root.get("description") or "").strip()
     metadata = {
         "content_kind": "github",
+        "kind": kind,
         "repo_slug": f"{owner}/{repo}",
         "stars": root.get("stargazers_count"),
         "forks": root.get("forks_count"),
@@ -206,8 +236,7 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         except (SourceError, binascii.Error, TypeError, OSError, TimeoutError):
             pass
 
-    if not route or route[0] in {"blob", "tree"} and route[-1].lower().startswith("readme"):
-        metadata["kind"] = "repo"
+    if kind == "repo":
         readme = ""
         try:
             endpoint = prefix + "/readme"
@@ -245,7 +274,7 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             text="\n\n".join(filter(None, [repo_desc, readme])) if not route else readme or repo_desc,
             metadata=metadata,
         )
-    if route[0] == "blob" and len(route) >= 3:
+    if kind == "file":
         ref = route[1]
         file_path = "/".join(route[2:])
         encoded_path = quote(file_path, safe="/")
@@ -264,7 +293,6 @@ async def extract(target, network, base="https://api.github.com", token="", comm
         code_text = raw_bytes.decode("utf-8", "replace")[:_MAX_CODE_CHARS]
         line_count = len(code_text.splitlines()) or (1 if code_text else 0)
         metadata.update(
-            kind="file",
             file_path=file_path,
             file_ref=ref,
             file_lang=_infer_file_lang(file_path),
@@ -281,9 +309,8 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             text=code_text,
             metadata=metadata,
         )
-    if route[0] in {"issues", "pulls", "pull", "releases"} and len(route) == 1:
+    if kind == "list":
         collection = "pulls" if route[0] == "pull" else route[0]
-        metadata["kind"] = "list"
         items = await get(f"{prefix}/{collection}?per_page=8")
         return document(
             target,
@@ -296,10 +323,9 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             ),
             metadata=metadata,
         )
-    if route[0] == "releases" and len(route) >= 2 and (route[1] in {"tag", "latest"}):
+    if kind == "release":
         release_path = "latest" if route[1] == "latest" else "tags/" + quote("/".join(route[2:]), safe="")
         data = await get(f"{prefix}/releases/{release_path}")
-        metadata["kind"] = "release"
         metadata["tag"] = data.get("tag_name")
         release_avatar = (data.get("author") or {}).get("avatar_url") or ""
         if release_avatar:
@@ -313,20 +339,17 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             text=data.get("body") or "",
             metadata=metadata,
         )
-    if route[0] not in {"issues", "pull"} or len(route) < 2 or not re.fullmatch(r"[0-9]+", route[1]):
-        raise SourceError("unsupported_github_path")
     number = route[1]
-    endpoint = "pulls" if route[0] == "pull" else "issues"
+    endpoint = "pulls" if kind == "pr" else "issues"
     row = await get(f"{prefix}/{endpoint}/{number}")
-    merged = route[0] == "pull" and bool(row.get("merged"))
+    merged = kind == "pr" and bool(row.get("merged"))
     state = "merged" if merged else row.get("state")
     metadata.update(
-        kind="pr" if route[0] == "pull" else "issue",
         number=number,
         state=state,
         merged=merged,
     )
-    if route[0] == "pull":
+    if kind == "pr":
         for stat_key in ("additions", "deletions", "changed_files"):
             val = row.get(stat_key)
             if isinstance(val, int):
@@ -361,8 +384,6 @@ async def extract(target, network, base="https://api.github.com", token="", comm
             comment.get("created_at") or "",
             comment.get("body") or "",
         )
-    elif target.floor_target:
-        raise SourceError("floor_unavailable")
     elif comments and row.get("comments"):
         try:
             items = await get(f"{prefix}/issues/{number}/comments?per_page={min(comments, 10)}")

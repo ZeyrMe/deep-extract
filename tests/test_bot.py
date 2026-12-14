@@ -15,6 +15,7 @@ from deep_extract.renderer.render import render_cards, split_tall
 from deep_extract.renderer.templates import card
 from deep_extract.router import RequestRouter
 from deep_extract.runtime import optional_api
+from deep_extract.service import ExtractionService
 from maibot_sdk.capabilities.render import RenderCapability
 from maibot_sdk.context import PluginContext
 from PIL import Image
@@ -37,8 +38,16 @@ def configured_hook(config, *, call=None, open_session=None):
         api=SimpleNamespace(get=AsyncMock(return_value=call is not None), call=call),
         chat=SimpleNamespace(open_session=open_session or AsyncMock(return_value={"stream_id": "qq-stream"})),
     )
-    plugin.service = SimpleNamespace(matches=detect_links)
     plugin.router = RequestRouter(cooldown_seconds=config.limits.cooldown_seconds)
+    plugin.service = ExtractionService(
+        config.sources,
+        config.limits,
+        plugin.router,
+        None,
+        None,
+        kinds=config.kinds,
+        fetch_page=plugin.fetch_page,
+    )
     plugin.process_share = AsyncMock()
     return plugin
 
@@ -64,6 +73,108 @@ async def test_web_links_never_take_over_chat_or_schedule_default_background_wor
     assert await plugin.passive_extract(inbound(text)) == {"action": "continue"}
     assert not plugin.jobs and not plugin.router.cooling("qq-stream")
     plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.ctx.api.get.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/a/b/releases/download/v1/archive.zip",
+        "https://github.com/a/b/releases/latest/download/archive.zip",
+        "https://github.com/a/b/releases/tag",
+        "https://github.com/a/b/issues/new",
+        "https://github.com/a/b/pull/3.patch",
+        "https://github.com/a/b/pulls/3",
+        "https://github.com/a/b/issues/3/not-a-page",
+        "https://github.com/a/b/pull/3#issuecomment-wrong",
+        "https://github.com/bad%20owner/project",
+        "https://www.bilibili.com/video/download.zip",
+        "https://www.bilibili.com/video/av2/extra",
+        "https://www.bilibili.com/read/mobile",
+        "https://x.com/example/status/42/download",
+        "https://x.com/example/status/42/photo/wrong",
+        "https://www.douyin.com/video/42.zip",
+        "https://www.douyin.com/note/42?modal_id=wrong",
+        "https://weibo.com/ttarticle/p/show?id=wrong",
+        "https://mp.weixin.qq.com/s",
+        "https://tieba.baidu.com/p/42.zip",
+        "https://www.zhihu.com/question/42.zip",
+        "https://bbs.nga.cn/read.php.zip",
+        "https://www.douban.com/group/topic/42.zip",
+    ],
+)
+async def test_unsupported_platform_path_never_claims_chat_or_falls_back_to_search(url):
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=True, insights_web_enabled=True))
+    assert not plugin.service.matches(url)
+    assert await plugin.passive_extract(inbound(url)) == {"action": "continue"}
+    assert not (await plugin.api_extract(url, allow_search=True, group_id="123"))["success"]
+    assert not plugin.jobs and not plugin.router.cooling("qq-stream")
+    plugin.ctx.chat.open_session.assert_not_awaited()
+    plugin.ctx.api.get.assert_not_awaited()
+    plugin.process_share.assert_not_called()
+
+
+async def test_download_link_does_not_consume_limit_before_valid_release():
+    plugin = configured_hook(Config(bot={"enabled": True}, limits={"max_links": 1}))
+    release = "https://github.com/a/b/releases/tag/SDK/v1"
+    message = inbound("https://github.com/a/b/releases/download/v1/package.zip " + release)
+    assert "modified_kwargs" in await plugin.passive_extract(message)
+    await asyncio.gather(*plugin.jobs)
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert output and [target.url for target in targets] == [release]
+
+
+@pytest.mark.parametrize("key", ["jumpUrl", "qqdocurl", "contentJumpUrl", "url"])
+async def test_only_structured_card_url_gets_the_context_limit_exception(key):
+    plugin = configured_hook(Config(bot={"enabled": True, "max_share_context_chars": 0}))
+    card = "https://b23.tv/demo"
+    message = inbound("长标题" * 50 + " https://github.com/another/project")
+    message["message_info"]["additional_config"] = {
+        "platform_card_payloads": [{"payload": {"meta": {"detail_1": {key: card}}}}]
+    }
+    assert "modified_kwargs" in await plugin.passive_extract(message)
+    await asyncio.gather(*plugin.jobs)
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert output and [target.url for target in targets] == [card]
+
+
+@pytest.mark.parametrize("processed", [True, False])
+async def test_plain_link_label_obeys_context_limit_and_can_still_be_collected(processed):
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=True))
+    url = "https://github.com/a/b"
+    text = "字" * 101 + "，链接: " + url
+    message = inbound(text if processed else "")
+    message["raw_message"] = [{"type": "text", "data": text}]
+    assert await plugin.passive_extract(message) == {"action": "continue"}
+    await asyncio.gather(*plugin.jobs)
+    targets, _, output, _ = plugin.process_share.await_args.args
+    assert not output and [target.url for target in targets] == [url]
+    assert not plugin.router.cooling("qq-stream")
+    plugin.ctx.chat.open_session.assert_not_awaited()
+
+
+async def test_raw_plain_link_can_trigger_but_a_label_does_not_bypass_share_only_mode():
+    plugin = configured_hook(Config(bot={"enabled": True, "max_share_context_chars": 0}))
+    url = "https://github.com/a/b"
+    message = inbound("")
+    message["raw_message"] = [{"type": "text", "data": "文件名，链接: " + url}]
+    assert await plugin.passive_extract(message) == {"action": "continue"}
+    plugin.process_share.assert_not_called()
+    message["raw_message"][0]["data"] = url
+    assert "modified_kwargs" in await plugin.passive_extract(message)
+    await asyncio.gather(*plugin.jobs)
+    plugin.process_share.assert_awaited_once()
+
+
+@pytest.mark.parametrize("separator", [":", "："])
+async def test_quoted_links_never_reenter_through_raw_text_without_reply_flag(separator):
+    plugin = configured_hook(Config(bot={"enabled": True}, insights_enabled=True))
+    text = f"[回复了甲的消息{separator} [图片] 链接: https://github.com/a/b] 谢谢"
+    message = inbound(text)
+    message["raw_message"] = [{"type": "text", "data": text}]
+    assert await plugin.passive_extract(message) == {"action": "continue"}
+    assert not plugin.jobs and not plugin.router.cooling("qq-stream")
     plugin.ctx.api.get.assert_not_awaited()
     plugin.process_share.assert_not_called()
 
@@ -967,12 +1078,13 @@ async def test_v2_extractors_avatars_and_archetype_routing():
     assert "bilibili" in cfg_toggled.sources.enabled_platforms
 
 
-def test_share_message_ignores_urls_inside_reply_quote():
+@pytest.mark.parametrize("separator", [":", "："])
+def test_share_message_ignores_urls_inside_reply_quote(separator):
     from deep_extract.bot import share_message
 
     quoted_only, matched = share_message(
         {
-            "processed_plain_text": "[回复了张三的消息: [图片] https://www.bilibili.com/video/BV1xx411c7mD] 哈哈确实"
+            "processed_plain_text": f"[回复了张三的消息{separator} [图片] https://www.bilibili.com/video/BV1xx411c7mD] 哈哈确实"
         },
         max_context_chars=100,
     )
@@ -981,7 +1093,7 @@ def test_share_message_ignores_urls_inside_reply_quote():
 
     with_new_link, new_matched = share_message(
         {
-            "processed_plain_text": "[回复了张三的消息: https://www.bilibili.com/video/BV1old] 看这个 https://github.com/a/b"
+            "processed_plain_text": f"[回复了张三的消息{separator} https://www.bilibili.com/video/BV1old] 看这个 https://github.com/a/b"
         },
         max_context_chars=100,
     )

@@ -1,4 +1,7 @@
+import pytest
+from deep_extract.config_models import Config
 from deep_extract.detection import detect_links, identify_platform, video_aid
+from deep_extract.service import supported
 
 
 def test_equivalent_bilibili_links_keep_bv_case():
@@ -78,9 +81,35 @@ def test_mirror_urls_canonicalize_to_same_doc_id():
         assert m.canonical_url == u.canonical_url
 
 
-def test_github_blob_code_urls_and_line_anchors():
-    from deep_extract.service import supported
+@pytest.mark.parametrize(
+    "text",
+    [
+        "BV1xx411c7mD",
+        "https://m.bilibili.com/video/av2?p=3",
+        "https://www.bilibili.com/read/mobile?id=123",
+        "https://t.bilibili.com/42",
+        "https://www.bilibili.com/bangumi/play/ep42",
+        "https://github.com/owner/project.git",
+        "https://github.com/owner/project/issues/42#issuecomment-10",
+        "https://www.fixupx.com/i/web/status/20",
+        "https://x.com/author/status/42/photo/1",
+        "https://x.com/author/status/42/video/1",
+        "https://www.iesdouyin.com/share/note/42",
+        "https://www.douyin.com/?modal_id=42",
+        "https://mp.weixin.qq.com/s?__biz=account&mid=123&idx=1",
+        "https://mp.weixin.qq.com/s/article",
+        "https://weibo.com/123/AbC12",
+        "https://www.zhihu.com/question/1/answer/2",
+        "https://tieba.baidu.com/p/42?pid=123",
+        "https://bbs.nga.cn/read.php?tid=42",
+        "https://www.douban.com/group/topic/123",
+    ],
+)
+def test_platform_routes_preserve_supported_share_formats(text):
+    assert supported(detect_links(text)[0], Config().kinds)
 
+
+def test_github_blob_code_urls_and_line_anchors():
     t1 = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L10-L25")[0]
     t2 = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L25-L10")[0]
     t3 = detect_links("https://github.com/owner/repo/blob/main/src/app.py#L10")[0]

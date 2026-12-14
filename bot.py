@@ -169,7 +169,7 @@ def sent(receipt):
     return receipt is True or isinstance(receipt, dict) and receipt.get("sent") is True
 
 
-_REPLY_QUOTE_START_RE = re.compile(r"\[回复了[^\]\n]*?的消息:\s*")
+_REPLY_QUOTE_START_RE = re.compile(r"\[回复了[^\]\n]*?的消息[:：]\s*")
 
 
 def strip_reply_quotes(text: str) -> str:
@@ -196,7 +196,15 @@ def strip_reply_quotes(text: str) -> str:
 
 
 def share_message(message, *, max_context_chars: int = 0):
-    text = strip_reply_quotes(str(message.get("processed_plain_text") or "")[:24000])
+    text = message.get("processed_plain_text")
+    segments = message.get("raw_message")
+    if not text and isinstance(segments, list) and len(segments) == 1:
+        segment = segments[0]
+        if isinstance(segment, dict) and segment.get("type") == "text":
+            text = segment.get("data")
+    text = strip_reply_quotes(str(text or "")[:24000])
+    if text.startswith(("/", "！", "!")):
+        return "", False
     card_urls = []
     info = message.get("message_info") or {}
     additional = info.get("additional_config") or {}
@@ -208,28 +216,18 @@ def share_message(message, *, max_context_chars: int = 0):
             continue
         for row in payload["meta"].values():
             if isinstance(row, dict):
-                card_urls.extend(
-                    row[key]
-                    for key in ("jumpUrl", "qqdocurl", "contentJumpUrl", "url")
-                    if isinstance(row.get(key), str)
-                )
-    simple_segments = message.get("raw_message") or []
-    if isinstance(simple_segments, list):
-        textual = [
-            str(segment.get("data") or "")
-            for segment in simple_segments
-            if isinstance(segment, dict) and segment.get("type") == "text"
-        ]
-        if len(textual) == 1 and "链接: " in textual[0]:
-            card_urls.append(textual[0].rsplit("链接: ", 1)[-1])
+                for key in ("jumpUrl", "qqdocurl", "contentJumpUrl", "url"):
+                    url = row.get(key)
+                    if isinstance(url, str) and URL_RE.fullmatch(url.strip()):
+                        card_urls.append(url.strip())
     probe_text = re.sub(r"\[(?:emoji|表情包[^]]*|动图|图片|image|动画表情)\]", "", text, flags=re.I)
     probe_text = re.sub(r"GIF\s+\d+x\d+[\s\S]*?(?=https?://|$)", "", probe_text)
     cleaned_remainder = ID_RE.sub("", URL_RE.sub("", probe_text))
     context_len = len(re.sub(r"\s+", "", cleaned_remainder))
-    matched = bool(card_urls) or (
-        context_len == 0 if max_context_chars <= 0 else context_len <= max_context_chars
-    )
-    return "\n".join([text, *card_urls]), matched
+    within_limit = context_len <= max_context_chars
+    if card_urls:
+        return "\n".join([*card_urls, text] if within_limit else card_urls), True
+    return text, within_limit
 
 
 class BotMixin:
@@ -304,7 +302,7 @@ class BotMixin:
         if chat.account_id and chat.account_id == chat.user_id:
             return CONTINUE
         text, only_share = share_message(message, max_context_chars=self.config.bot.max_share_context_chars)
-        if text.lstrip().startswith(("/", "！", "!")):
+        if not text:
             return CONTINUE
         cards = self.config.bot.enabled and only_share
         collect = self.config.insights_enabled and bool(chat.user_id)

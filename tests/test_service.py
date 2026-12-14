@@ -19,6 +19,7 @@ from deep_extract.network import (
 )
 from deep_extract.plugin import Plugin
 from deep_extract.router import RequestRouter
+from deep_extract.service import supported
 from maibot_sdk.config import extract_plugin_config_version
 from maibot_sdk.config_widgets import ConfigWidgetSnapshot
 
@@ -31,6 +32,46 @@ async def test_public_github_rejects_private_metadata():
     with pytest.raises(SourceError, match="repository_not_public"):
         await github.extract(target, network)
     assert network.fetch.await_count == 1
+
+
+@pytest.mark.parametrize(
+    "route",
+    ["releases/download/v1/tool.zip", "releases/latest/download/tool.zip", "issues/new", "releases/tag"],
+)
+async def test_github_rejects_unsupported_routes_before_fetching_repository(route):
+    target = detect_links("https://github.com/owner/repo/" + route)[0]
+    network = AsyncMock()
+    with pytest.raises(SourceError, match="unsupported_github_path"):
+        await github.extract(target, network)
+    network.fetch.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "route,endpoint,kind",
+    [
+        ("issues", "issues?per_page=8", "list"),
+        ("pull", "pulls?per_page=8", "list"),
+        ("pulls", "pulls?per_page=8", "list"),
+        ("releases", "releases?per_page=8", "list"),
+        ("issues/42", "issues/42", "issue"),
+        ("pull/42/files", "pulls/42", "pr"),
+        ("pull/42/commits/abcdef", "pulls/42", "pr"),
+        ("releases/latest", "releases/latest", "release"),
+        ("releases/tag/SDK/v1", "releases/tags/SDK%2Fv1", "release"),
+        ("tree/Main/README.md", "readme?ref=Main", "repo"),
+    ],
+)
+async def test_github_supported_routes_use_matching_api_endpoint(route, endpoint, kind):
+    target = detect_links("https://github.com/owner/repo/" + route)[0]
+    assert supported(target, Config().kinds)
+    network = AsyncMock()
+    network.fetch.side_effect = [
+        Payload(target.url, b'{"private":false}', "application/json"),
+        Payload(target.url, b"[]" if kind == "list" else b"{}", "application/json"),
+    ]
+    doc = await github.extract(target, network)
+    assert doc.metadata["kind"] == kind
+    assert network.fetch.await_args.args[1] == "https://api.github.com/repos/owner/repo/" + endpoint
 
 
 @pytest.mark.asyncio
